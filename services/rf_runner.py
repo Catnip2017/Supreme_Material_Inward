@@ -174,6 +174,7 @@ _COORDINATED_SCRIPTS = {
     "po_list_fetch.robot",
     "migo_103.robot",
     "migo_105.robot",
+    "migo_105_split.robot",
     "migo_101.robot",
     "migo_reversal.robot",
     "gate_in.robot",
@@ -1196,6 +1197,12 @@ def execute_migo_105_sap(data: dict) -> dict:
  
     Empty batch string = robot must skip Batch tab interaction (SAP auto-generates).
     """
+    # MIGO 105 split batch (router): a document with split lines is handed to its own
+    # robot. "split_items" exists ONLY on jobs queued by /api/run_migo_105_split, so a
+    # normal 105 never enters this branch and runs exactly the code below, unchanged.
+    if data.get("split_items"):
+        return execute_migo_105_split_sap(data)
+
     cleaned = _clean_dict(data, ["migo_105_vendor_invoice"])
  
     # Build batch list from items_data (set by upsert_migo_entry on save)
@@ -1289,6 +1296,112 @@ def execute_migo_105_sap(data: dict) -> dict:
     return {"success": True, "error": None, "miro_doc_number": miro_doc}
  
  
+def execute_migo_105_split_sap(data: dict) -> dict:
+    """
+    MIGO 105 for a document with at least one split line.
+
+    Runs robot_scripts/migo_105_split.robot, which handles EVERY line of the document
+    in one run (normal lines and split lines) and then presses Check and, only when
+    allowed, Post -- one posting, one document number.
+
+    Whether it really posts is decided by the robot, not here: it posts only when the
+    project .env file contains CHECK_ONLY=FALSE, and never when data["split_check_only"]
+    is set (a SuperAdmin's test run, passed on as SPLIT_FORCE_CHECK_ONLY=TRUE).
+
+    Same return shape as execute_migo_105_sap (success / error / miro_doc_number) plus
+    split_outcome and split_messages, which the queue worker stores in the audit trail.
+    """
+    # Imported here, not at the top of the file, so that a problem in the split code can
+    # only ever affect split jobs and never the import of this module.
+    from services import migo_split
+
+    rows = data.get("split_items") or []
+    items_json_b64 = base64.b64encode(json.dumps(rows, ensure_ascii=False).encode("utf-8")).decode()
+    # The data goes to the robot as a command-line argument; Windows allows ~32,000 characters.
+    if len(items_json_b64) > 24000:
+        return {
+            "success": False,
+            "error": "This split release is too large to send to the bot in one go. "
+                     "Release fewer parts at a time.",
+        }
+
+    cleaned = _clean_dict(data, ["migo_105_vendor_invoice"])
+    variables = {
+        "MATERIAL_DOCUMENT": _s(data.get("material_doc_number", ""))[:10],
+        "STORAGE_LOCATION":  _s(data.get("migo_105_storage_loc", "")),
+        "VENDOR_INVOICE":    _s(cleaned.get("migo_105_vendor_invoice", "")),
+        "REMARKS":           _s(data.get("migo_105_remarks", "")),
+        "SPLIT_JSON_B64":    items_json_b64,
+    }
+
+    extra_env = dict(_sap_credential_env(data))
+    # The robot reads CHECK_ONLY from THIS file, whatever folder it is started from.
+    extra_env["DOTENV_PATH"] = _RF_RUNNER_ENV_PATH
+    admin_check_only = bool(data.get("split_check_only"))
+    if admin_check_only:
+        extra_env["SPLIT_FORCE_CHECK_ONLY"] = "TRUE"
+
+    result = _run_rf_script(
+        "migo_105_split.robot", variables,
+        timeout_seconds=config.MIGO_105_SPLIT_TIMEOUT_SECONDS,
+        extra_env=extra_env, history_id=data.get("history_id"),
+    )
+    output = result.get("output") or ""
+    parsed = migo_split.parse_bot_output(output)
+    messages = {
+        "outcome": parsed["outcome"],
+        "status_message": parsed["status_message"],
+        "check_message": parsed["check_message"],
+        "classification_messages": parsed["classification_messages"],
+        "problems": parsed["problems"],
+        "failure": parsed["failure"],
+        "admin_check_only": admin_check_only,
+    }
+
+    def _fail(text, outcome=None):
+        return {"success": False, "error": text, "split_outcome": outcome or parsed["outcome"],
+                "split_messages": messages}
+
+    problems_text = " | ".join(parsed["problems"][:6])
+
+    if not result["success"]:
+        # The robot did not finish (timeout or crash of the process itself).
+        logger.error(f"MIGO 105 split script failure: {result['error']}")
+        return _fail(
+            "MIGO 105 split did not finish -- the automation timed out or hit an error. "
+            "Nothing was confirmed as posted: check SAP before retrying.",
+            "failed",
+        )
+
+    outcome = parsed["outcome"]
+    if outcome == "posted":
+        logger.info(f"MIGO 105 split posted -- document {parsed['doc_number']}")
+        return {"success": True, "error": None, "miro_doc_number": parsed["doc_number"],
+                "split_outcome": "posted", "split_messages": messages}
+
+    if outcome == "check_only":
+        chk = parsed["check_message"] or {}
+        sap_said = (chk.get("popup") or chk.get("status_bar") or "").strip() or "no message"
+        if admin_check_only:
+            why = "This was a Check-only run."
+        else:
+            why = ("Posting is switched off on the server (CHECK_ONLY=FALSE is not set in the .env file), "
+                   "so only SAP's Check ran.")
+        return _fail("Nothing was posted. %s SAP's Check said: %s" % (why, sap_said))
+
+    if outcome == "blocked":
+        return _fail("Not posted -- the characteristics were not accepted: %s"
+                     % (problems_text or "see the robot log"))
+
+    if outcome == "manual_check":
+        return _fail("MIGO 105 split: SAP gave no document number after Post. Check SAP before "
+                     "retrying -- a retry may duplicate it.")
+
+    # outcome == "failed": the robot stopped with a message of its own
+    logger.error("MIGO 105 split robot failed. Check robot log: %s" % result.get("output_dir"))
+    return _fail(_sap_msg_or(problems_text, "MIGO 105 split failed -- nothing was posted. Check the RF log or try again."))
+
+
 # ============================================================
 # MIGO 101 — Goods Receipt against an Outbound Delivery. Combines
 # migo_103's per-line EBELP-matching payload style with migo_105's

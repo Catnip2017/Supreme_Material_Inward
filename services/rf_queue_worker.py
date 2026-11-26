@@ -813,6 +813,23 @@ def _process_migo_105_reversal(history_id: int, payload: dict) -> dict:
     )
 
 
+def _finish_split_run(run_id, result: dict) -> None:
+    """MIGO 105 split batch: writes what the bot answered into the audit row that
+    /api/run_migo_105_split created. Best effort -- never allowed to disturb the job."""
+    try:
+        from database.migo_split_operations import finish_run
+        ok = bool(result.get("success"))
+        finish_run(
+            run_id,
+            result.get("split_outcome") or ("posted" if ok else "failed"),
+            (result.get("miro_doc_number") or "") if ok else "",
+            result.get("split_messages") or {},
+            "" if ok else (result.get("error") or ""),
+        )
+    except Exception as e:
+        logger.warning(f"_finish_split_run failed (non-fatal) run_id={run_id}: {e}")
+
+
 def _process_migo_105(history_id: int, payload: dict) -> dict:
     """
     Inject material_doc_number AND items_data (with per-line batches) into payload
@@ -840,6 +857,8 @@ def _process_migo_105(history_id: int, payload: dict) -> dict:
     logger.info(f"MIGO 105 — using mat_doc={mat_doc} with {len(payload['items_data'])} line(s)")
 
     result = execute_migo_105_sap(payload)
+    if payload.get("split_run_id"):
+        _finish_split_run(payload["split_run_id"], result)
     if result.get("success"):
         migo_105_doc = result.get("miro_doc_number", "")
         update_migo_105_rf_result(history_id, status="success")
@@ -854,6 +873,7 @@ def _process_migo_105(history_id: int, payload: dict) -> dict:
         )
         logger.info(f"MIGO 105 complete — history_id={history_id} doc={migo_105_doc}")
         _after_posting_cleanup(history_id, "migo_105")   # drop everyone's unposted 105 drafts for this record
+        _after_posting_cleanup(history_id, "migo_105_split")   # ... and the split form's drafts
 
         # FIX: was passing mat_doc here -- MIGO 103's material document
         # number (the one this MIGO 105 posting was made AGAINST, resolved

@@ -438,6 +438,34 @@ class Config:
     # there untouched, it just resumes being checked again.
     SILENT_HOURS_ALWAYS_OPEN: bool = os.getenv('SILENT_HOURS_ALWAYS_OPEN', 'false').lower() == 'true'
 
+    # --- MIGO 105 split batch (services/migo_split.py) ---
+    # OFF by default. While false the split option is not shown to anybody and
+    # /api/run_migo_105_split refuses every request, so deploying the code changes
+    # nothing for users. TO TURN ON: set MIGO_105_SPLIT_ENABLED=true in .env and
+    # restart the Flask service. TO TURN OFF AGAIN: set it to false and restart.
+    MIGO_105_SPLIT_ENABLED: bool = os.getenv('MIGO_105_SPLIT_ENABLED', 'false').strip().lower() == 'true'
+    # Optional comma-separated usernames. Empty = every user who may post MIGO 105
+    # (once enabled). Filled = only these users, plus SuperAdmins (use it to start
+    # with one person).
+    MIGO_105_SPLIT_USERS: str = os.getenv('MIGO_105_SPLIT_USERS', '')
+    # Seconds the split robot may run. Longer than the normal 105 (300) because every
+    # split part adds classification time. Kept at 840 or less on purpose: the queue
+    # resets a job that has been 'running' for 15 minutes (STUCK_JOB_TIMEOUT_MINUTES).
+    try:
+        MIGO_105_SPLIT_TIMEOUT_SECONDS: int = max(300, min(840, int(os.getenv('MIGO_105_SPLIT_TIMEOUT_SECONDS', '780'))))
+    except ValueError:
+        MIGO_105_SPLIT_TIMEOUT_SECONDS: int = 780
+
+    @classmethod
+    def is_migo_105_split_allowed(cls, username: str, is_superadmin: bool = False) -> bool:
+        """True when this user may see and use the MIGO 105 split option."""
+        if not cls.MIGO_105_SPLIT_ENABLED:
+            return False
+        allowed = [u.strip().lower() for u in cls.MIGO_105_SPLIT_USERS.split(',') if u.strip()]
+        if not allowed or is_superadmin:
+            return True
+        return (username or '').strip().lower() in allowed
+
     @classmethod
     def get_ist_now(cls) -> datetime:
         """Current India time. Adds the fixed +5:30 offset (India has no

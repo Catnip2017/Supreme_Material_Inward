@@ -3069,6 +3069,277 @@ def run_migo_105():
     })
 
 
+# ============================================================
+# MIGO 105 SPLIT BATCH + MATERIAL MASTER
+#
+# Release one PO line as several batches (each with its own quantity, storage location,
+# batch and batch characteristics). Rules and bot data live in services/migo_split.py;
+# the robot is robot_scripts/migo_105_split.robot; the router is in
+# services/rf_runner.py (execute_migo_105_sap).
+#
+# Nothing here changes the normal /api/run_migo_105 route. The split option is OFF
+# unless MIGO_105_SPLIT_ENABLED=true in .env (config.is_migo_105_split_allowed). The
+# material master pages are read-only views of the nightly ZMM07 load and are open to
+# everyone who can view MIGO 105.
+#
+# New modules are imported INSIDE the functions on purpose: a problem in them can only
+# ever break these routes, never the start-up of the whole app.
+# ============================================================
+
+def _split_allowed() -> bool:
+    return config.is_migo_105_split_allowed(session.get("username"), _is_superadmin())
+
+
+@app.route("/api/migo_105_split/config")
+@api_login_required
+def api_migo_105_split_config():
+    """What the split form needs to know about THIS user. is_admin switches on the
+    SuperAdmin-only controls (Check only, Show bot data); the server re-checks them."""
+    if not _has_role("migo_105"):
+        return _no_store(jsonify({"success": True, "enabled": False, "is_admin": False}))
+    return _no_store(jsonify({
+        "success":  True,
+        "enabled":  _split_allowed(),
+        "is_admin": _is_superadmin(),
+    }))
+
+
+@app.route("/material_master")
+@login_required
+def material_master_page():
+    if not _has_role("migo_105"):
+        return redirect(url_for("history_page"))
+    return render_template("material_master.html", username=session.get("username"))
+
+
+@app.route("/api/material_master/status")
+@api_login_required
+def api_material_master_status():
+    if not _has_role("migo_105"):
+        return jsonify({"success": False, "error": "No permission."}), 403
+    from database.material_master_operations import get_master_status
+    return _no_store(jsonify({"success": True, "status": get_master_status()}))
+
+
+@app.route("/api/material_master/search")
+@api_login_required
+def api_material_master_search():
+    if not _has_role("migo_105"):
+        return jsonify({"success": False, "error": "No permission."}), 403
+    from database.material_master_operations import search_materials
+    q = (request.args.get("q") or "").strip()[:80]
+    return _no_store(jsonify({"success": True, "items": search_materials(q) if q else []}))
+
+
+@app.route("/api/material_master/browse")
+@api_login_required
+def api_material_master_browse():
+    if not _has_role("migo_105"):
+        return jsonify({"success": False, "error": "No permission."}), 403
+    from database.material_master_operations import browse_rows, get_master_status
+    q = (request.args.get("q") or "").strip()[:80]
+    out = browse_rows(q)
+    return _no_store(jsonify({"success": True, "rows": out["rows"], "truncated": out["truncated"],
+                              "status": get_master_status()}))
+
+
+@app.route("/api/material_master/<string:material>")
+@api_login_required
+def api_material_master_one(material):
+    """Every characteristic (and allowed value) of one material, for the split form."""
+    if not _has_role("migo_105"):
+        return jsonify({"success": False, "error": "No permission."}), 403
+    from database.material_master_operations import get_material_characteristics, get_master_status
+    return _no_store(jsonify({"success": True, "master": get_material_characteristics(material),
+                              "status": get_master_status()}))
+
+
+# ---- the split form's own draft (separate step key, so it never overwrites the 105 draft) ----
+@app.route("/api/draft/migo_105_split/<int:history_id>", methods=["GET"])
+@api_login_required
+def api_migo_105_split_draft_get(history_id):
+    if not _has_role("migo_105") or not _split_allowed():
+        return jsonify({"success": False, "error": "No permission."}), 403
+    history = get_history_by_id(history_id)
+    if not history:
+        return jsonify({"success": False, "error": "Record not found"}), 404
+    if history.get("migo_105"):
+        return _no_store(jsonify({"success": True, "draft": None}))
+    username = session.get("username") or ""
+    return _no_store(jsonify({"success": True,
+                              "draft": step_state.get_draft(history_id, "migo_105_split", username)}))
+
+
+@app.route("/api/draft/migo_105_split/<int:history_id>", methods=["PUT"])
+@api_login_required
+def api_migo_105_split_draft_put(history_id):
+    blocked = _require_role_edit("migo_105")
+    if blocked:
+        return blocked
+    if not _split_allowed():
+        return jsonify({"success": False, "error": "No permission."}), 403
+    if (request.content_length or 0) > _STEP_STATE_MAX_BODY:
+        return jsonify({"success": False, "error": "Draft too large."}), 413
+    body = request.get_json(silent=True) or {}
+    data = body.get("data")
+    if not isinstance(data, dict):
+        return jsonify({"success": False, "error": "Invalid draft."}), 400
+    history = get_history_by_id(history_id)
+    if not history:
+        return jsonify({"success": False, "error": "Record not found"}), 404
+    if history.get("migo_105"):
+        return jsonify({"success": True, "saved": False})
+    ok = step_state.save_draft(history_id, "migo_105_split", session.get("username") or "", data)
+    return jsonify({"success": ok, "saved": ok})
+
+
+@app.route("/api/draft/migo_105_split/<int:history_id>", methods=["DELETE"])
+@api_login_required
+def api_migo_105_split_draft_delete(history_id):
+    blocked = _require_role_edit("migo_105")
+    if blocked:
+        return blocked
+    ok = step_state.delete_draft(history_id, "migo_105_split", session.get("username") or "")
+    return jsonify({"success": ok})
+
+
+@app.route("/api/migo_105_split/runs/<int:history_id>")
+@api_login_required
+def api_migo_105_split_runs(history_id):
+    """Audit trail of split runs for one record (what was entered, what SAP answered).
+    SuperAdmin only: it carries the raw bot data and SAP messages."""
+    if not _is_superadmin():
+        return jsonify({"success": False, "error": "No permission."}), 403
+    from database.migo_split_operations import get_runs
+    return _no_store(jsonify({"success": True, "runs": get_runs(history_id)}))
+
+
+@app.route("/api/run_migo_105_split", methods=["POST"])
+@api_login_required
+def run_migo_105_split():
+    """
+    Queues a MIGO 105 for a document with at least one split line. Same checks as
+    /api/run_migo_105, plus the split rules of services/migo_split.py. Line data
+    (item numbers, quantities, material codes) comes from the saved MIGO 103 entry, never
+    from the browser. "Check only" is honoured for SuperAdmins only.
+    """
+    blocked = _require_role_edit("migo_105")
+    if blocked:
+        return blocked
+    if not _split_allowed():
+        return jsonify({"success": False, "error": "Split batch release is not enabled for your account."}), 403
+
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        data = {}
+    # only well-formed batch entries are ever passed on
+    line_batches = [b for b in (data.get("line_batches") if isinstance(data.get("line_batches"), list) else [])
+                    if isinstance(b, dict)]
+    history_id = data.get("history_id")
+    if not history_id:
+        return jsonify({"success": False, "error": "Missing history_id"}), 400
+
+    history = get_history_by_id(history_id)
+    if not history:
+        return jsonify({"success": False, "error": "Record not found"}), 404
+
+    allowed, reason = _check_step_allowed(history, "migo_105")
+    if not allowed:
+        return jsonify({"success": False, "error": reason}), 400
+
+    err = _validate_required_fields(data, [("storageLocation", "Storage Location")])
+    if err:
+        return jsonify({"success": False, "error": err}), 400
+
+    migo_entry = get_migo_entry(history_id)
+    mat_doc = (
+        (data.get("material_doc_number_override") or "").strip() or
+        ((migo_entry or {}).get("material_doc_number") or "").strip() or
+        (history.get("material_doc_number") or "").strip() or
+        ""
+    )
+    if not mat_doc:
+        return jsonify({"success": False,
+                        "error": "Material Doc Number missing — ensure MIGO 103 completed."}), 400
+
+    # ---- the split rules (nothing has been saved or queued yet) ----
+    from services import migo_split
+    from database.material_master_operations import get_material_characteristics
+    master_cache = {}
+
+    def master_for(material_code):
+        if material_code not in master_cache:
+            master_cache[material_code] = get_material_characteristics(material_code)
+        return master_cache[material_code]
+
+    locations = {str(l.get("code") or "").strip().upper() for l in get_all_storage_locations(active_only=True)}
+    built = migo_split.build_split_request(
+        data.get("split") or {},
+        (migo_entry or {}).get("items_data") or [],
+        line_batches,
+        (data.get("storageLocation") or "").strip(),
+        locations or None,      # an empty/failed location list = do not check, never block on it
+        master_for,
+    )
+    if not built["ok"]:
+        return jsonify({"success": False, "error": " ".join(built["errors"][:3]),
+                        "errors": built["errors"], "warnings": built["warnings"]}), 400
+
+    # ---- same bookkeeping as the normal 105 ----
+    if (data.get("material_doc_number_override") or "").strip():
+        try:
+            with get_connection() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """UPDATE migo_entries
+                           SET material_doc_number = %s, updated_at = CURRENT_TIMESTAMP
+                           WHERE history_id = %s""",
+                        (mat_doc, history_id)
+                    )
+                    cur.execute(
+                        """UPDATE history
+                           SET material_doc_number = %s, updated_at = CURRENT_TIMESTAMP
+                           WHERE id = %s""",
+                        (mat_doc, history_id)
+                    )
+        except Exception as e:
+            logger.error(f"Failed to save manual mat doc override (split): {e}")
+
+    save_migo_105_fields(history_id, data)
+    if line_batches:
+        update_migo_105_items_with_batches(history_id, line_batches)
+
+    from database.migo_split_operations import create_run, finish_run
+    check_only = bool(data.get("check_only")) and _is_superadmin()
+    run_id = create_run(history_id, session.get("username") or "", check_only,
+                        built["entry"], built["warnings"])
+
+    rf_payload = {
+        "material_doc_number":          mat_doc,
+        "material_doc_number_override": mat_doc,
+        "migo_105_storage_loc":         data.get("storageLocation"),
+        "migo_105_vendor_invoice":      data.get("vendorInvoiceDetail"),
+        "migo_105_remarks":             data.get("remarks105"),
+        "split_items":                  built["bot_rows"],
+        "split_check_only":             check_only,
+        "split_run_id":                 run_id,
+    }
+    job_id, err = _enqueue_sap_job(history_id, "migo_105", rf_payload)
+    if err:
+        finish_run(run_id, "failed", "", {}, "Could not queue the job.")
+        return err
+    if not job_id:
+        finish_run(run_id, "failed", "", {}, "Already processing.")
+        return jsonify({"success": False, "error": "MIGO 105 already processing."}), 409
+    return jsonify({
+        "success":  True,
+        "job_id":   job_id,
+        "poll_url": f"/api/queue_status/{job_id}",
+        "warnings": built["warnings"],
+        "check_only": check_only,
+    })
+
+
 @app.route("/api/run_migo_101", methods=["POST"])
 @api_login_required
 def run_migo_101():

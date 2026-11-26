@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Material Master - SPL</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <style>
+        * { margin:0; padding:0; box-sizing:border-box; }
+        body { font-family:'Segoe UI',Tahoma,Geneva,Verdana,sans-serif; background:whitesmoke; min-height:100vh; }
+
+        .header {
+            background:white; padding:15px 40px; display:flex; justify-content:space-between;
+            align-items:center; box-shadow:0 2px 10px rgba(0,0,0,0.1);
+        }
+        .header h1 { font-size:20px; color:#1e5ca8; }
+        .header a.back-link { color:#1e5ca8; text-decoration:none; font-size:14px; }
+        .header a.back-link:hover { text-decoration:underline; }
+
+        .container { max-width:1200px; margin:30px auto; padding:0 20px; }
+
+        .info-banner {
+            background:#eef4ff; border:1px solid #cfe0fb; border-radius:8px; padding:12px 18px;
+            margin-bottom:18px; font-size:13px; color:#1e3a6e; display:flex; gap:10px; align-items:flex-start;
+        }
+        .info-banner.stale { background:#fff3cd; border-color:#ffe08a; color:#8a6100; }
+        .info-banner.empty { background:#fff5f5; border-color:#f5c2c0; color:#a02622; }
+        .info-banner i { margin-top:2px; }
+
+        .search-card {
+            background:white; border-radius:12px; padding:18px 24px; box-shadow:0 2px 8px rgba(0,0,0,0.08);
+            margin-bottom:18px;
+        }
+        .search-row { display:flex; gap:10px; }
+        .search-row input {
+            flex:1; padding:10px 14px; border:1px solid #ddd; border-radius:8px; font-size:14px;
+        }
+        .search-row input:focus { outline:none; border-color:#1e5ca8; }
+        .search-hint { font-size:12px; color:#888; margin-top:8px; }
+
+        .table-card {
+            background:white; border-radius:12px; box-shadow:0 2px 8px rgba(0,0,0,0.08); overflow:hidden;
+        }
+        .table-wrap { overflow:auto; max-height:70vh; }
+        table { width:100%; border-collapse:collapse; font-size:12.5px; }
+        th {
+            position:sticky; top:0; background:#f7f9fc; color:#37424d; text-align:left;
+            padding:9px 12px; border-bottom:2px solid #e3e8ef; white-space:nowrap; font-size:12px;
+        }
+        td { padding:7px 12px; border-bottom:1px solid #f0f2f5; vertical-align:top; }
+        tr.newmat td { border-top:2px solid #e3e8ef; }
+        td.mat { font-weight:700; color:#1e5ca8; white-space:nowrap; }
+        td.muted, .muted { color:#9aa3af; }
+        td.code { white-space:nowrap; font-family:Consolas,monospace; font-size:12px; }
+        .tag {
+            display:inline-block; font-size:10.5px; padding:1px 7px; border-radius:10px; margin-left:6px;
+            background:#ede9fe; color:#5b21b6; font-weight:600;
+        }
+        .tag.sap { background:#e5e7eb; color:#4b5563; }
+        .empty-row { padding:30px; text-align:center; color:#888; }
+        .foot { padding:10px 16px; font-size:12px; color:#6b7280; border-top:1px solid #f0f2f5; }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <h1><i class="fas fa-flask"></i> Material Master</h1>
+        <a href="/history" class="back-link"><i class="fas fa-arrow-left"></i> Back to History</a>
+    </div>
+
+    <div class="container">
+        <div id="statusBanner" class="info-banner"><i class="fas fa-circle-info"></i><div>Loading…</div></div>
+
+        <div class="search-card">
+            <div class="search-row">
+                <input type="text" id="q" placeholder="Search by material code or description (e.g. 22001885 or silicone oil)" autocomplete="off" autofocus>
+            </div>
+            <div class="search-hint">
+                Read-only view of the batch classification data loaded from SAP (ZMM07). The split batch release on
+                MIGO 105 uses exactly this data for its characteristics. If something here is wrong or missing, it has to
+                be corrected in SAP and will appear after the next load.
+            </div>
+        </div>
+
+        <div class="table-card">
+            <div class="table-wrap">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Material</th>
+                            <th>Description</th>
+                            <th>Class</th>
+                            <th>Characteristic</th>
+                            <th>Value</th>
+                            <th>Value description</th>
+                        </tr>
+                    </thead>
+                    <tbody id="rows"><tr><td colspan="6" class="empty-row">Loading…</td></tr></tbody>
+                </table>
+            </div>
+            <div class="foot" id="foot"></div>
+        </div>
+    </div>
+
+<script>
+(function () {
+  'use strict';
+  function $(id) { return document.getElementById(id); }
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+
+  var seq = 0, timer = null;
+
+  function showStatus(st) {
+    var el = $('statusBanner');
+    st = st || {};
+    if (!st.loaded) {
+      el.className = 'info-banner empty';
+      el.innerHTML = '<i class="fas fa-triangle-exclamation"></i><div>The material master has not been loaded yet. ' +
+        'Nothing can be shown here until the nightly ZMM07 load has run.</div>';
+      return;
+    }
+    var when = st.last_load ? st.last_load.replace('T', ' ').slice(0, 16) : 'unknown';
+    var txt = 'Last loaded: <b>' + esc(when) + '</b> · ' + esc(st.materials) + ' materials · ' + esc(st.rows) + ' rows.';
+    if (st.stale) {
+      el.className = 'info-banner stale';
+      el.innerHTML = '<i class="fas fa-triangle-exclamation"></i><div>' + txt +
+        ' <b>This is more than 36 hours old</b> — the nightly load may have failed; values may be out of date.</div>';
+    } else {
+      el.className = 'info-banner';
+      el.innerHTML = '<i class="fas fa-circle-info"></i><div>' + txt + '</div>';
+    }
+  }
+
+  function render(rows, truncated) {
+    var tb = $('rows');
+    if (!rows.length) {
+      tb.innerHTML = '<tr><td colspan="6" class="empty-row">No materials match.</td></tr>';
+      $('foot').textContent = '';
+      return;
+    }
+    var h = '', prev = null;
+    rows.forEach(function (r) {
+      var first = r.material !== prev;
+      prev = r.material;
+      var isPs = /^PS\d/i.test(r.characteristic || '');
+      var val = r.char_value
+        ? esc(r.char_value)
+        : '<span class="muted">(free entry)</span>';
+      h += '<tr' + (first ? ' class="newmat"' : '') + '>' +
+        '<td class="mat">' + (first ? esc(r.material) : '') + '</td>' +
+        '<td>' + (first ? esc(r.material_description) : '') + '</td>' +
+        '<td>' + esc(r.class_code) + (r.class_description ? ' <span class="muted">' + esc(r.class_description) + '</span>' : '') + '</td>' +
+        '<td><span class="code">' + esc(r.characteristic) + '</span> ' + esc(r.characteristic_desc) +
+          (isPs ? '<span class="tag sap">filled by SAP</span>' : '') + '</td>' +
+        '<td class="code">' + val + '</td>' +
+        '<td>' + esc(r.value_description) + '</td></tr>';
+    });
+    tb.innerHTML = h;
+    $('foot').textContent = rows.length + ' rows shown' +
+      (truncated ? ' — more rows match; type more of the code or name to narrow the list.' : '.');
+  }
+
+  function load() {
+    var my = ++seq;
+    var q = $('q').value.trim();
+    fetch('/api/material_master/browse?q=' + encodeURIComponent(q), { credentials: 'same-origin' })
+      .then(function (r) {
+        if (r.status === 401) { window.location.href = '/login'; return null; }
+        return r.json();
+      })
+      .then(function (d) {
+        if (!d || my !== seq) return;
+        if (!d.success) {
+          $('rows').innerHTML = '<tr><td colspan="6" class="empty-row">' + esc(d.error || 'Could not load.') + '</td></tr>';
+          return;
+        }
+        showStatus(d.status);
+        render(d.rows || [], !!d.truncated);
+      })
+      .catch(function () {
+        if (my !== seq) return;
+        $('rows').innerHTML = '<tr><td colspan="6" class="empty-row">Could not load the material master. Please refresh.</td></tr>';
+      });
+  }
+
+  $('q').addEventListener('input', function () {
+    clearTimeout(timer);
+    timer = setTimeout(load, 300);
+  });
+  load();
+})();
+</script>
+</body>
+</html>

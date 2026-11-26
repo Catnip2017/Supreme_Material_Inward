@@ -103,7 +103,7 @@ function _miUntrackJob(jobId) {
 /** Works out label/step/record for the job URLs we want toasts for. */
 function _miJobMetaFromUrl(url) {
   const ctx = window.MI_CTX || {};
-  let m = /^\/api\/run_(migo_101|migo_103|migo_105|miro)$/.exec(url || '');
+  let m = /^\/api\/run_(migo_101|migo_103|migo_105|miro)(?:_split)?$/.exec(url || '');
   if (m) {
     const labels = { migo_101: 'MIGO 101', migo_103: 'MIGO 103', migo_105: 'MIGO 105', miro: 'MIRO' };
     return { historyId: ctx.historyId || null, step: m[1], label: labels[m[1]],

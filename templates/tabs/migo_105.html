@@ -224,7 +224,9 @@
 
   <!-- Matched Line Items from MIGO 103 -->
   <div class="matched-105">
-    <div class="matched-105-header">📋 Line Items from MIGO 103 — Enter Batch per Line (leave blank for SAP auto-generation)</div>
+    <div class="matched-105-header">📋 Line Items from MIGO 103 — Enter Batch per Line (leave blank for SAP auto-generation)
+      <a href="/material_master" target="_blank" rel="noopener" style="float:right;font-weight:600;font-size:12px;color:#8a6100;">Material master ↗</a>
+    </div>
     <div style="overflow-x:auto;max-height:340px;">
       <table class="matched-105-table">
         <thead>
@@ -245,6 +247,10 @@
       </table>
     </div>
   </div>
+
+  {# ADDED: split batch release (static/js/migo_105_split.js). Stays empty unless the server says
+     the feature is on for this user (MIGO_105_SPLIT_ENABLED), so with it off this page is unchanged. #}
+  <div id="migo105SplitMount"></div>
 
   {# ADDED: draft notice (static/js/migo_105_draft.js) -- "Draft restored" /
      "Draft saved" / Discard. Stays hidden unless there is something to say. #}
@@ -592,3 +598,4 @@ function submitMigo105Reversal() {
 loadMigo105Items();
 </script>
 <script src="{{ static_v('js/migo_105_draft.js') }}"></script>
+<script src="{{ static_v('js/migo_105_split.js') }}"></script>
