@@ -89,12 +89,13 @@
                             <th>Material</th>
                             <th>Description</th>
                             <th>Class</th>
-                            <th>Characteristic</th>
-                            <th>Value</th>
+                            <th>Char.</th>
+                            <th>Characteristic desc.</th>
+                            <th>Char. Value</th>
                             <th>Value description</th>
                         </tr>
                     </thead>
-                    <tbody id="rows"><tr><td colspan="6" class="empty-row">Loading…</td></tr></tbody>
+                    <tbody id="rows"><tr><td colspan="7" class="empty-row">Loading…</td></tr></tbody>
                 </table>
             </div>
             <div class="foot" id="foot"></div>
@@ -136,7 +137,7 @@
   function render(rows, truncated) {
     var tb = $('rows');
     if (!rows.length) {
-      tb.innerHTML = '<tr><td colspan="6" class="empty-row">No materials match.</td></tr>';
+      tb.innerHTML = '<tr><td colspan="7" class="empty-row">No materials match.</td></tr>';
       $('foot').textContent = '';
       return;
     }
@@ -144,7 +145,8 @@
     rows.forEach(function (r) {
       var first = r.material !== prev;
       prev = r.material;
-      var isPs = /^PS\d/i.test(r.characteristic || '');
+      // PS characteristics with no value list are filled by SAP; a PS one with a value list is chosen by the user
+      var isPs = /^PS\d/i.test(r.characteristic || '') && !r.char_value;
       var val = r.char_value
         ? esc(r.char_value)
         : '<span class="muted">(free entry)</span>';
@@ -152,8 +154,9 @@
         '<td class="mat">' + (first ? esc(r.material) : '') + '</td>' +
         '<td>' + (first ? esc(r.material_description) : '') + '</td>' +
         '<td>' + esc(r.class_code) + (r.class_description ? ' <span class="muted">' + esc(r.class_description) + '</span>' : '') + '</td>' +
-        '<td><span class="code">' + esc(r.characteristic) + '</span> ' + esc(r.characteristic_desc) +
-          (isPs ? '<span class="tag sap">filled by SAP</span>' : '') + '</td>' +
+        '<td class="code">' + esc(r.characteristic) + '</td>' +
+        '<td>' + esc(r.characteristic_desc) +
+          (isPs ? ' <span class="tag sap">filled by SAP</span>' : '') + '</td>' +
         '<td class="code">' + val + '</td>' +
         '<td>' + esc(r.value_description) + '</td></tr>';
     });
@@ -173,7 +176,7 @@
       .then(function (d) {
         if (!d || my !== seq) return;
         if (!d.success) {
-          $('rows').innerHTML = '<tr><td colspan="6" class="empty-row">' + esc(d.error || 'Could not load.') + '</td></tr>';
+          $('rows').innerHTML = '<tr><td colspan="7" class="empty-row">' + esc(d.error || 'Could not load.') + '</td></tr>';
           return;
         }
         showStatus(d.status);
@@ -181,7 +184,7 @@
       })
       .catch(function () {
         if (my !== seq) return;
-        $('rows').innerHTML = '<tr><td colspan="6" class="empty-row">Could not load the material master. Please refresh.</td></tr>';
+        $('rows').innerHTML = '<tr><td colspan="7" class="empty-row">Could not load the material master. Please refresh.</td></tr>';
       });
   }
 

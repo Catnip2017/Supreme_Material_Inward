@@ -3214,6 +3214,56 @@ def api_migo_105_split_runs(history_id):
     return _no_store(jsonify({"success": True, "runs": get_runs(history_id)}))
 
 
+def _split_build(data, migo_entry, line_batches):
+    """The split rules of services/migo_split.py applied to one request. Used by the real run and
+    by the admin preview, so the preview shows exactly what the robot would get."""
+    from services import migo_split
+    from database.material_master_operations import get_material_characteristics
+    master_cache = {}
+
+    def master_for(material_code):
+        if material_code not in master_cache:
+            master_cache[material_code] = get_material_characteristics(material_code)
+        return master_cache[material_code]
+
+    locations = {str(l.get("code") or "").strip().upper() for l in get_all_storage_locations(active_only=True)}
+    return migo_split.build_split_request(
+        data.get("split") or {},
+        (migo_entry or {}).get("items_data") or [],
+        line_batches,
+        (data.get("storageLocation") or "").strip(),
+        locations or None,      # an empty/failed location list = do not check, never block on it
+        master_for,
+    )
+
+
+@app.route("/api/migo_105_split/preview", methods=["POST"])
+@api_login_required
+def api_migo_105_split_preview():
+    """SuperAdmin only. Shows exactly the rows the robot would receive for the current form,
+    plus the rule errors and warnings. Saves nothing and queues nothing."""
+    if not _is_superadmin():
+        return jsonify({"success": False, "error": "No permission."}), 403
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        data = {}
+    history_id = data.get("history_id")
+    if not history_id:
+        return jsonify({"success": False, "error": "Missing history_id"}), 400
+    if not get_history_by_id(history_id):
+        return jsonify({"success": False, "error": "Record not found"}), 404
+    line_batches = [b for b in (data.get("line_batches") if isinstance(data.get("line_batches"), list) else [])
+                    if isinstance(b, dict)]
+    built = _split_build(data, get_migo_entry(history_id), line_batches)
+    return jsonify({
+        "success":   True,
+        "ok":        built["ok"],
+        "errors":    built["errors"],
+        "warnings":  built["warnings"],
+        "bot_rows":  built["bot_rows"] if built["ok"] else [],
+    })
+
+
 @app.route("/api/run_migo_105_split", methods=["POST"])
 @api_login_required
 def run_migo_105_split():
@@ -3247,10 +3297,8 @@ def run_migo_105_split():
     if not allowed:
         return jsonify({"success": False, "error": reason}), 400
 
-    err = _validate_required_fields(data, [("storageLocation", "Storage Location")])
-    if err:
-        return jsonify({"success": False, "error": err}), 400
-
+    # No document-level Storage Location is required here: every split part and every normal
+    # line carries its own, and the rules below check that each one has one.
     migo_entry = get_migo_entry(history_id)
     mat_doc = (
         (data.get("material_doc_number_override") or "").strip() or
@@ -3263,24 +3311,7 @@ def run_migo_105_split():
                         "error": "Material Doc Number missing — ensure MIGO 103 completed."}), 400
 
     # ---- the split rules (nothing has been saved or queued yet) ----
-    from services import migo_split
-    from database.material_master_operations import get_material_characteristics
-    master_cache = {}
-
-    def master_for(material_code):
-        if material_code not in master_cache:
-            master_cache[material_code] = get_material_characteristics(material_code)
-        return master_cache[material_code]
-
-    locations = {str(l.get("code") or "").strip().upper() for l in get_all_storage_locations(active_only=True)}
-    built = migo_split.build_split_request(
-        data.get("split") or {},
-        (migo_entry or {}).get("items_data") or [],
-        line_batches,
-        (data.get("storageLocation") or "").strip(),
-        locations or None,      # an empty/failed location list = do not check, never block on it
-        master_for,
-    )
+    built = _split_build(data, migo_entry, line_batches)
     if not built["ok"]:
         return jsonify({"success": False, "error": " ".join(built["errors"][:3]),
                         "errors": built["errors"], "warnings": built["warnings"]}), 400
@@ -3305,7 +3336,10 @@ def run_migo_105_split():
         except Exception as e:
             logger.error(f"Failed to save manual mat doc override (split): {e}")
 
-    save_migo_105_fields(history_id, data)
+    # keep a storage location on the record even when the top field was left empty
+    doc_loc = (data.get("storageLocation") or "").strip() or next(
+        (r.get("location") for r in built["bot_rows"] if r.get("location")), "")
+    save_migo_105_fields(history_id, dict(data, storageLocation=doc_loc))
     if line_batches:
         update_migo_105_items_with_batches(history_id, line_batches)
 
@@ -3317,7 +3351,7 @@ def run_migo_105_split():
     rf_payload = {
         "material_doc_number":          mat_doc,
         "material_doc_number_override": mat_doc,
-        "migo_105_storage_loc":         data.get("storageLocation"),
+        "migo_105_storage_loc":         doc_loc,
         "migo_105_vendor_invoice":      data.get("vendorInvoiceDetail"),
         "migo_105_remarks":             data.get("remarks105"),
         "split_items":                  built["bot_rows"],

@@ -62,6 +62,8 @@
   var locations = [];             // [{code, description}]
   var checkOnly = false;
   var showData = false;
+  var showBot = false;
+  var botData = '';
   var loadedDraft = false;
   var saveTimer = null;
   var lastSaved = null;
@@ -93,7 +95,7 @@
           '(its line items were saved before PO item numbers were kept).</div>';
         return;
       }
-      items.forEach(function (i) { lines[i.item_no] = { mode: 'normal', parts: [] }; });
+      items.forEach(function (i) { lines[i.item_no] = { mode: 'normal', parts: [], nloc: '' }; });
       render();
       getJson('/api/storage_locations', 1).then(function (r) {
         locations = (r && r.data) || [];
@@ -135,7 +137,19 @@
       while (ln.parts.length < 2) ln.parts.push(newPart());
       loadMaster(itemByNo(no).material);
     }
+    prefillNormalLocations();
     changed(true);
+  }
+  // A normal line in a split document has its own storage location. Start it from the document
+  // location at the top when that is filled in, so the user only has to change what differs.
+  function prefillNormalLocations() {
+    var top = $('storageLocation105');
+    var v = top ? String(top.value || '').trim().toUpperCase() : '';
+    if (!v) return;
+    items.forEach(function (i) {
+      var l = lines[i.item_no];
+      if (l.mode !== 'split' && !l.nloc) l.nloc = v;
+    });
   }
 
   // ------------------------------------------------------------------ render
@@ -168,6 +182,8 @@
       '.msp-chars .msp-f{min-width:210px}',
       '.msp-chars .msp-f input,.msp-chars .msp-f select{max-width:260px}',
       '.msp-note{font-size:11.5px;color:#6b7280;margin-top:6px}',
+      '.msp-code{display:inline-block;background:#ede9fe;color:#5b21b6;border-radius:4px;padding:0 6px;font-size:11px;font-weight:700;margin-right:4px}',
+      '.msp-nline{margin-top:8px}',
       '.msp-warn{color:#92400e}',
       '.msp-sum{font-size:12px;margin:2px 0 8px;font-weight:600}',
       '.msp-sum.ok{color:#047857}.msp-sum.bad{color:#b91c1c}',
@@ -208,9 +224,11 @@
     var chars = (m && m.state === 'ok' && m.data && m.data.chars) || [];
     var ps = [];
     chars.forEach(function (c) {
-      if (c.is_ps) { ps.push(c.description || c.code); return; }
+      // PS characteristics SAP fills itself (dates, times: no value list) are read-only;
+      // a PS characteristic WITH a value list is chosen by the user like any other
+      if (c.is_ps && !(c.values && c.values.length)) { ps.push(c.description || c.code); return; }
       var cur = part.chars[c.code] ? part.chars[c.code].value : '';
-      var label = esc(c.code) + ' · ' + esc(c.description || '');
+      var label = '<span class="msp-code">' + esc(c.code) + '</span> ' + esc(c.description || '');
       var vals = c.values || [];
       if (vals.length) {
         var known = false;
@@ -230,7 +248,7 @@
       }
     });
     var extra = part.extra.map(function (x, xi) {
-      return '<div class="msp-chars"><label class="msp-f">Characteristic name (as in SAP)' +
+      return '<div class="msp-chars"><label class="msp-f">Characteristic name (as SAP shows it, without the code)' +
         '<input type="text" value="' + esc(x.description) + '" data-act="xdesc" data-no="' + esc(no) + '" data-p="' + pi + '" data-x="' + xi + '"></label>' +
         '<label class="msp-f">Value<input type="text" maxlength="30" value="' + esc(x.value) + '" data-act="xval" data-no="' + esc(no) +
         '" data-p="' + pi + '" data-x="' + xi + '"></label>' +
@@ -287,6 +305,11 @@
       '<button type="button" data-act="mode" data-no="' + esc(it.item_no) + '" data-mode="normal" class="' + (split ? '' : 'on') + '">Normal</button>' +
       '<button type="button" data-act="mode" data-no="' + esc(it.item_no) + '" data-mode="split" class="' + (split ? 'on' : '') + '">Split batch</button>' +
       '</span></div>';
+    if (!split && anySplit()) {
+      h += '<div class="msp-nline"><label class="msp-f msp-dd">Storage location for this line' +
+        '<input type="text" class="msp-w-loc" autocomplete="off" value="' + esc(ln.nloc) + '" data-act="nloc" data-no="' +
+        esc(it.item_no) + '" data-p="n"><div class="msp-dd-list"></div></label></div>';
+    }
     if (split) {
       var m = masters[it.material];
       h += '<div class="msp-parts">' + sumInfo(it, ln) + masterNote(m);
@@ -309,6 +332,10 @@
     var h = '<div class="msp-card"><div class="msp-head"><span>✂ Split batch release (optional)</span>' +
       '<span style="font-weight:400;color:#6b7280;font-size:12px">Leave a line on “Normal” to release it as usual.</span>' +
       '</div>';
+    if (anySplit()) {
+      h += '<div class="msp-note" style="padding:6px 16px 0">The Storage Location at the top of the page is not needed while a line is split: ' +
+        'every split part and every normal line below has its own.</div>';
+    }
     h += items.map(lineHtml).join('');
     if (errorsShown.length) {
       h += '<div class="msp-errors"><b>Please fix before posting:</b><ul>' +
@@ -318,7 +345,9 @@
       h += '<div class="msp-admin"><label><input type="checkbox" id="mspCheckOnly"' + (checkOnly ? ' checked' : '') +
         '> Check only — fill SAP and report, do not post</label> &nbsp; ' +
         '<button type="button" class="msp-add" data-act="showdata">' + (showData ? 'Hide' : 'Show') + ' data sent</button>' +
-        (showData ? '<pre id="mspData">' + esc(JSON.stringify(buildSplit(), null, 2)) + '</pre>' : '') + '</div>';
+        '<button type="button" class="msp-add" data-act="showbot">' + (showBot ? 'Hide' : 'Show') + ' robot rows</button>' +
+        (showData ? '<pre id="mspData">' + esc(JSON.stringify(buildSplit(), null, 2)) + '</pre>' : '') +
+        (showBot ? '<pre id="mspBot">' + esc(botData || 'Checking…') + '</pre>' : '') + '</div>';
     }
     h += '</div>';
     mount.innerHTML = h;
@@ -344,10 +373,15 @@
     else if (act === 'xadd' && ln) { ln.parts[p].extra.push({ description: '', value: '' }); changed(true); }
     else if (act === 'xdel' && ln) { ln.parts[p].extra.splice(parseInt(t.getAttribute('data-x'), 10), 1); changed(true); }
     else if (act === 'showdata') { showData = !showData; render(); }
+    else if (act === 'showbot') { showBot = !showBot; if (showBot) { loadBotPreview(); } render(); }
     else if (act === 'locpick') {
       var pick = t.getAttribute('data-code');
-      var hostNo = t.getAttribute('data-no'), hostP = parseInt(t.getAttribute('data-p'), 10);
-      if (lines[hostNo]) { lines[hostNo].parts[hostP].location = pick; changed(true); }
+      var hostNo = t.getAttribute('data-no'), hostPRaw = t.getAttribute('data-p');
+      if (lines[hostNo]) {
+        if (hostPRaw === 'n') { lines[hostNo].nloc = pick; }
+        else if (lines[hostNo].parts[parseInt(hostPRaw, 10)]) { lines[hostNo].parts[parseInt(hostPRaw, 10)].location = pick; }
+        changed(true);
+      }
     }
   });
 
@@ -356,6 +390,7 @@
     if (!act) return;
     var no = t.getAttribute('data-no'), ln = lines[no];
     if (!ln) return;
+    if (act === 'nloc') { ln.nloc = t.value.trim().toUpperCase(); showLocList(t); scheduleSave(); updateDataPanel(); return; }
     var p = parseInt(t.getAttribute('data-p'), 10), part = ln.parts[p];
     if (!part) return;
     if (act === 'qty') { part.qty = t.value; refreshSum(no); }
@@ -433,10 +468,37 @@
   function updateDataPanel() {
     var pre = $('mspData');
     if (pre) pre.textContent = JSON.stringify(buildSplit(), null, 2);
+    if (showBot) { clearTimeout(botTimer); botTimer = setTimeout(loadBotPreview, 600); }
   }
+  var botTimer = null;
+  // Admin only: what the server will hand to the robot for the current form (nothing is saved or queued)
+  function loadBotPreview() {
+    var my = ++botSeq;
+    botData = 'Checking…';
+    var pre = $('mspBot'); if (pre) pre.textContent = botData;
+    fetch('/api/migo_105_split/preview', {
+      method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(basePayload())
+    }).then(function (r) { return r.json(); }).then(function (r) {
+      if (my !== botSeq) return;
+      var out = {};
+      if (r.bot_rows) out.robot_rows = r.bot_rows;
+      if (r.errors && r.errors.length) out.errors = r.errors;
+      else if (r.error) out.error = r.error;
+      if (r.warnings && r.warnings.length) out.warnings = r.warnings;
+      botData = JSON.stringify(out, null, 2);
+      var el = $('mspBot'); if (el) el.textContent = botData;
+    }).catch(function () {
+      if (my !== botSeq) return;
+      botData = 'Could not load the preview.';
+      var el = $('mspBot'); if (el) el.textContent = botData;
+    });
+  }
+  var botSeq = 0;
 
   function changed(rerender) {
     errorsShown = [];
+    if (showBot) loadBotPreview();
     if (rerender) render();
     scheduleSave();
   }
@@ -468,7 +530,7 @@
     var out = [];
     items.forEach(function (it) {
       var ln = lines[it.item_no];
-      if (ln.mode !== 'split') { out.push({ item_no: it.item_no, mode: 'normal' }); return; }
+      if (ln.mode !== 'split') { out.push({ item_no: it.item_no, mode: 'normal', location: String(ln.nloc || '').trim() }); return; }
       out.push({
         item_no: it.item_no, mode: 'split',
         parts: ln.parts.map(function (p) {
@@ -494,8 +556,15 @@
     var used = {};
     items.forEach(function (it) {
       var ln = lines[it.item_no];
-      if (ln.mode !== 'split') return;
       var tag = 'Item ' + it.item_no;
+      if (ln.mode !== 'split') {
+        var nl = String(ln.nloc || '').trim();
+        if (!nl) errs.push(tag + ': choose a storage location for this line.');
+        else if (locations.length && !locations.some(function (l) { return String(l.code).toUpperCase() === nl.toUpperCase(); })) {
+          errs.push(tag + ': ' + nl + ' is not an active storage location.');
+        }
+        return;
+      }
       if (ln.parts.length < 2) errs.push(tag + ': a split needs at least 2 parts.');
       var total = 0;
       ln.parts.forEach(function (p, i) {
@@ -537,7 +606,9 @@
         showToast('⏸ MIGO 103 must be completed before posting MIGO 105.', 'warning');
         return;
       }
-      if (typeof window.validateMigo105 === 'function' && !window.validateMigo105()) return;
+      // the document-level Storage Location is not required in split mode (see validateSplit)
+      var topErr = $('err_storageLocation105'); if (topErr) topErr.classList.remove('show');
+      var topSearch = $('storageLocation105Search'); if (topSearch) topSearch.classList.remove('field-error');
       errorsShown = validateSplit();
       if (errorsShown.length) {
         render();
@@ -558,23 +629,27 @@
     };
   }
 
-  function doSplitSubmit(dry) {
+  function basePayload() {
     var splitItemLines = {};
     items.forEach(function (i) { if (lines[i.item_no].mode === 'split') splitItemLines[i.line] = true; });
     var lineBatches = [];
     if (typeof window._collectBatchesByLine === 'function') {
       lineBatches = window._collectBatchesByLine().filter(function (b) { return !splitItemLines[b.line]; });
     }
-    var payload = {
+    return {
       history_id: historyId,
       storageLocation: $('storageLocation105').value,
       vendorInvoiceDetail: $('vendorInvoiceDetail105').value,
       remarks105: $('remarks105').value,
       line_batches: lineBatches,
       material_doc_number_override: $('materialDocNumber105').value.trim(),
-      split: buildSplit(),
-      check_only: dry
+      split: buildSplit()
     };
+  }
+
+  function doSplitSubmit(dry) {
+    var payload = basePayload();
+    payload.check_only = dry;
     var statusEl = $('migo105Status');
     function bad(msg) {
       statusEl.style.cssText = 'display:block;background:#fff5f5;color:#e17055;border:1px solid #e17055;padding:12px 16px;border-radius:8px;margin:16px 0;font-weight:500;white-space:pre-line;';
@@ -600,10 +675,11 @@
   function snapshot() {
     var any = anySplit();
     if (!any) return null;
-    var d = { v: 1, lines: {} };
+    var d = { v: 1, lines: {}, normal: {} };
     items.forEach(function (it) {
       var ln = lines[it.item_no];
       if (ln.mode === 'split') d.lines[it.item_no] = { mode: 'split', parts: ln.parts };
+      else if (ln.nloc) d.normal[it.item_no] = ln.nloc;
     });
     return d;
   }
@@ -645,6 +721,12 @@
           while (lines[no].parts.length < 2) lines[no].parts.push(newPart());
           loadMaster(itemByNo(no).material);
         });
+        if (d.normal && typeof d.normal === 'object') {
+          Object.keys(d.normal).forEach(function (no) {
+            if (lines[no] && lines[no].mode !== 'split') lines[no].nloc = String(d.normal[no] || '').trim().toUpperCase();
+          });
+        }
+        prefillNormalLocations();
         if (anySplit()) { lastSaved = JSON.stringify(snapshot()); render(); }
       }
     }).catch(function () { /* no draft */ }).then(function () { loadedDraft = true; });

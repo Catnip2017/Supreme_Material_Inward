@@ -102,7 +102,10 @@ def _clean_part_chars(raw_chars, master_chars, label, errors, warnings):
     """
     Returns the [{"description", "value", "text"?}] list for the robot.
     - blank values are skipped (the user left that characteristic out)
-    - PS characteristics are dropped (SAP fills them)
+    - PS characteristics are dropped (SAP fills them), EXCEPT a PS characteristic that has a
+      value list in the master: SAP does not fill those, the user picks the value
+    - a characteristic is recognised by its code, by its description, or by "code description"
+      as shown on the material master page (e.g. "PS0001 INITIATOR TYPE 1")
     - description and name come from the material master whenever the characteristic is
       known there; a value that is not in the master is allowed (manual entry) and only
       produces a warning, SAP decides
@@ -111,6 +114,8 @@ def _clean_part_chars(raw_chars, master_chars, label, errors, warnings):
     master_chars = master_chars or []
     by_code = {norm_text(c.get("code")): c for c in master_chars if c.get("code")}
     by_desc = {norm_text(c.get("description")): c for c in master_chars if c.get("description")}
+    by_full = {norm_text("%s %s" % (c.get("code"), c.get("description"))): c
+               for c in master_chars if c.get("code") and c.get("description")}
     out, seen = [], set()
     if not isinstance(raw_chars, list):
         return out
@@ -124,14 +129,14 @@ def _clean_part_chars(raw_chars, master_chars, label, errors, warnings):
 
         known = by_code.get(norm_text(code)) if code else None
         if known is None and desc:
-            known = by_desc.get(norm_text(desc))
+            known = by_desc.get(norm_text(desc)) or by_full.get(norm_text(desc))
         if known is not None:
             desc = str(known.get("description") or desc).strip()
             code = str(known.get("code") or code).strip()
-            if known.get("is_ps"):
-                continue
-        if is_ps_characteristic(code):
-            continue
+            if known.get("is_ps") and not (known.get("values") or []):
+                continue          # SAP fills it (dates, times ...): never typed
+        elif is_ps_characteristic(code):
+            continue              # PS code the master does not know: SAP fills it
         if not value:
             continue
         if not desc:
@@ -182,7 +187,7 @@ def build_split_request(
     split              the "split" object sent by the browser (see module docstring)
     items_data         migo_entries.items_data (the lines saved by MIGO 103)
     line_batches       [{"line": 1, "batch": "..."}] -- batches typed for NORMAL lines
-    document_location  storage location of the document (used by normal lines)
+    document_location  storage location of the document (fallback for a normal line that has none of its own; may be empty)
     allowed_locations  set of valid storage location codes (upper case), or None = not checked
     master_for         master_for(material_code) -> {"found": bool, "chars": [
                            {"code", "description", "is_ps", "values": [{"value", "text"}]}]}
@@ -259,9 +264,16 @@ def build_split_request(
                 if k in used_batches:
                     errors.append("%s: batch '%s' is already used by %s." % (label_line, batch, used_batches[k]))
                 used_batches[k] = label_line
-            bot_rows.append({"item_no": key, "location": document_location, "batch": batch,
+            # the line's own storage location (chosen next to the line); the document location
+            # is only the fallback. One of the two must exist and be an active location.
+            nloc = str((ln or {}).get("location") or "").strip() or str(document_location or "").strip()
+            if not nloc:
+                errors.append("%s: choose a storage location." % label_line)
+            elif allowed_locations is not None and nloc.upper() not in allowed_locations:
+                errors.append("%s: storage location %s is not an active location." % (label_line, nloc))
+            bot_rows.append({"item_no": key, "location": nloc, "batch": batch,
                              "characteristics": []})
-            entry_lines.append({"item_no": key, "mode": "normal", "batch": batch})
+            entry_lines.append({"item_no": key, "mode": "normal", "batch": batch, "location": nloc})
             continue
 
         # ---- SPLIT line ----
