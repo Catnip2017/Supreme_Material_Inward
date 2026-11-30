@@ -58,6 +58,14 @@ def is_ps_characteristic(code) -> bool:
     return bool(_PS_RE.match(str(code or "").strip()))
 
 
+def is_batch_number_characteristic(code, description) -> bool:
+    """The "Batch Number" characteristic (PP0002). SAP fills it by itself with the batch of the
+    split row (seen in the bot log: the cell already holds 1234 / 5678), and the bot refuses any
+    other value, so it is never typed and never shown in the form."""
+    return (str(code or "").strip().upper() == "PP0002"
+            or norm_text(description) == "BATCH NUMBER")
+
+
 def qty_to_milli(value) -> Optional[int]:
     """'1,234.500' -> 1234500 (thousandths). None when it is not a number with at most
     3 decimals. Whole numbers are used so that sums compare exactly."""
@@ -102,6 +110,7 @@ def _clean_part_chars(raw_chars, master_chars, label, errors, warnings):
     """
     Returns the [{"description", "value", "text"?}] list for the robot.
     - blank values are skipped (the user left that characteristic out)
+    - "Batch Number" (PP0002) is dropped: SAP fills it with the row's batch itself
     - PS characteristics are dropped (SAP fills them), EXCEPT a PS characteristic that has a
       value list in the master: SAP does not fill those, the user picks the value
     - a characteristic is recognised by its code, by its description, or by "code description"
@@ -137,6 +146,8 @@ def _clean_part_chars(raw_chars, master_chars, label, errors, warnings):
                 continue          # SAP fills it (dates, times ...): never typed
         elif is_ps_characteristic(code):
             continue              # PS code the master does not know: SAP fills it
+        if is_batch_number_characteristic(code, desc):
+            continue              # SAP fills "Batch Number" from the split row's batch
         if not value:
             continue
         if not desc:

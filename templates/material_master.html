@@ -146,7 +146,9 @@
       var first = r.material !== prev;
       prev = r.material;
       // PS characteristics with no value list are filled by SAP; a PS one with a value list is chosen by the user
-      var isPs = /^PS\d/i.test(r.characteristic || '') && !r.char_value;
+      var isPs = (/^PS\d/i.test(r.characteristic || '') && !r.char_value) ||
+                 /^PP0002$/i.test(r.characteristic || '') ||
+                 String(r.characteristic_desc || '').trim().toLowerCase() === 'batch number';
       var val = r.char_value
         ? esc(r.char_value)
         : '<span class="muted">(free entry)</span>';

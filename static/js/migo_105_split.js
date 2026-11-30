@@ -219,6 +219,11 @@
     return out;
   }
 
+  function isBatchNumberChar(c) {
+    return /^PP0002$/i.test(String(c.code || '').trim()) ||
+      String(c.description || '').trim().replace(/\s+/g, ' ').toLowerCase() === 'batch number';
+  }
+
   function charsHtml(no, pi, part, m) {
     var h = '';
     var chars = (m && m.state === 'ok' && m.data && m.data.chars) || [];
@@ -227,6 +232,8 @@
       // PS characteristics SAP fills itself (dates, times: no value list) are read-only;
       // a PS characteristic WITH a value list is chosen by the user like any other
       if (c.is_ps && !(c.values && c.values.length)) { ps.push(c.description || c.code); return; }
+      // "Batch Number" (PP0002) is filled by SAP from the part's batch: never entered here
+      if (isBatchNumberChar(c)) { ps.push((c.description || c.code) + ' (from the batch above)'); return; }
       var cur = part.chars[c.code] ? part.chars[c.code].value : '';
       var label = '<span class="msp-code">' + esc(c.code) + '</span> ' + esc(c.description || '');
       var vals = c.values || [];
