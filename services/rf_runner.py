@@ -1217,10 +1217,15 @@ def execute_migo_105_sap(data: dict) -> dict:
  
     batches = []
     for item in items_data:
-        batches.append({
+        entry = {
             "line":  item.get("line"),
             "batch": (item.get("batch") or "").strip(),
-        })
+        }
+        # this line's own storage location (absent = use STORAGE_LOCATION, as always)
+        own_sloc = str(item.get("storage_loc_105") or "").strip()
+        if own_sloc:
+            entry["storage_location"] = own_sloc
+        batches.append(entry)
  
     items_json_str = json.dumps(batches)
     items_json_b64 = base64.b64encode(items_json_str.encode()).decode()

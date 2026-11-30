@@ -3003,6 +3003,19 @@ def run_migo_105():
     if err:
         return jsonify({"success": False, "error": err}), 400
 
+    # A line may carry its own storage location (storage_loc_105). Only active locations are
+    # accepted; if the location list cannot be loaded nothing is blocked on it.
+    own_locs = [(b.get("line"), str(b.get("storage_loc_105") or "").strip())
+                for b in (data.get("line_batches") if isinstance(data.get("line_batches"), list) else [])
+                if isinstance(b, dict) and str(b.get("storage_loc_105") or "").strip()]
+    if own_locs:
+        active = {str(l.get("code") or "").strip().upper() for l in get_all_storage_locations(active_only=True)}
+        if active:
+            for line_no, loc in own_locs:
+                if loc.upper() not in active:
+                    return jsonify({"success": False,
+                                    "error": "Line %s: storage location %s is not an active location." % (line_no, loc)}), 400
+
     migo_entry = get_migo_entry(history_id)
 
     # Get mat doc — UI override takes priority over DB value

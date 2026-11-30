@@ -186,7 +186,7 @@
         </td>
       </tr>
       <tr>
-        <td class="xd-attr-lbl">Storage Location <span class="req">*</span></td>
+        <td class="xd-attr-lbl">Storage Location <span class="req">*</span><div style="font-weight:400;font-size:10.5px;color:#8a6100;">default for all lines — change a line in the table below</div></td>
         <td class="xd-attr-val">
           <div class="sloc-search-wrap">
             <input type="text" id="storageLocation105Search" class="form-input"
@@ -224,7 +224,7 @@
 
   <!-- Matched Line Items from MIGO 103 -->
   <div class="matched-105">
-    <div class="matched-105-header">📋 Line Items from MIGO 103 — Enter Batch per Line (leave blank for SAP auto-generation)
+    <div class="matched-105-header">📋 Line Items from MIGO 103 — Enter Batch and Storage Location per Line (leave batch blank for SAP auto-generation)
       <a href="/material_master" target="_blank" rel="noopener" style="float:right;font-weight:600;font-size:12px;color:#8a6100;">Material master ↗</a>
     </div>
     <div style="overflow-x:auto;max-height:340px;">
@@ -239,10 +239,11 @@
             <th>Qty</th>
             <th>Delivery Note Qty</th>
             <th>Batch</th>
+            <th>Storage Location</th>
           </tr>
         </thead>
         <tbody id="migo105ItemsBody">
-          <tr><td colspan="8" style="padding:14px;text-align:center;color:#888;">Loading line items...</td></tr>
+          <tr><td colspan="9" style="padding:14px;text-align:center;color:#888;">Loading line items...</td></tr>
         </tbody>
       </table>
     </div>
@@ -335,6 +336,7 @@ let _storageLocations105 = [];
       .then(r => r.json())
       .then(data => {
         _storageLocations105 = data.data || [];
+        if (typeof _refreshLineSloc105 === 'function') _refreshLineSloc105();
         const saved = _storageLocations105.find(l => l.code === savedCode);
         if (saved) {
           document.getElementById('storageLocation105').value = saved.code;
@@ -435,7 +437,7 @@ function loadMigo105Items(attemptsLeft) {
       const tbody = document.getElementById('migo105ItemsBody');
       const items = data.items || [];
       if (items.length === 0) {
-        tbody.innerHTML = '<tr><td colspan="8" style="padding:14px;text-align:center;color:#888;">No line items — complete MIGO 103 first.</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="9" style="padding:14px;text-align:center;color:#888;">No line items — complete MIGO 103 first.</td></tr>';
         return;
       }
       tbody.innerHTML = '';
@@ -451,9 +453,11 @@ function loadMigo105Items(attemptsLeft) {
           <td>${_esc(item.qty_expected || '')}</td>
           <td>${_esc(item.qty_actual || '')}</td>
           <td><input type="text" class="batch-input" value="${_esc(item.batch || '')}" placeholder="(auto)" ${MIGO_105_LOCKED ? 'disabled' : ''}></td>
+          <td><select class="line-sloc" data-want="${_esc(item.storage_loc_105 || '')}" ${MIGO_105_LOCKED ? 'disabled' : ''}><option value="">— same as above —</option></select></td>
         `;
         tbody.appendChild(tr);
       });
+      _refreshLineSloc105();
     })
     .catch(err => {
       console.error(err);
@@ -462,8 +466,27 @@ function loadMigo105Items(attemptsLeft) {
         return;
       }
       document.getElementById('migo105ItemsBody').innerHTML =
-        '<tr><td colspan="8" style="padding:14px;text-align:center;color:#e17055;">Failed to load line items.</td></tr>';
+        '<tr><td colspan="9" style="padding:14px;text-align:center;color:#e17055;">Failed to load line items.</td></tr>';
     });
+}
+
+// ADDED: per-line storage location. Each line can use its own location; "— same as above —"
+// (empty value) means the document Storage Location above, exactly as before. Called after the
+// line items AND the storage location list have loaded (whichever finishes last fills the lists).
+function _refreshLineSloc105() {
+  const locs = (typeof _storageLocations105 !== 'undefined' && _storageLocations105) || [];
+  if (!locs.length) return;
+  document.querySelectorAll('#migo105ItemsBody select.line-sloc').forEach(sel => {
+    const keep = sel.value || sel.getAttribute('data-want') || '';
+    let html = '<option value="">— same as above —</option>';
+    locs.forEach(l => {
+      html += '<option value="' + _esc(l.code) + '">' + _esc(l.code) + ' — ' + _esc(l.description || '') + '</option>';
+    });
+    sel.innerHTML = html;
+    sel.value = keep;
+    if (sel.value !== keep) sel.value = '';     // a saved location that is no longer active
+    sel.setAttribute('data-want', sel.value);
+  });
 }
 
 function _esc(s) {
@@ -477,10 +500,14 @@ function _collectBatchesByLine() {
     const lineNum = parseInt(row.getAttribute('data-line'));
     const batchInput = row.querySelector('.batch-input');
     if (batchInput) {
-      batches.push({
+      const entry = {
         line:  lineNum,
         batch: batchInput.value.trim()
-      });
+      };
+      // only when this line has its OWN location: untouched lines send exactly what they always did
+      const slocSel = row.querySelector('select.line-sloc');
+      if (slocSel && !slocSel.disabled && slocSel.value) entry.storage_loc_105 = slocSel.value;
+      batches.push(entry);
     }
   });
   return batches;

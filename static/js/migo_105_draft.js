@@ -43,7 +43,7 @@
         typeof STEP_LOCKS_ENABLED_105 !== 'undefined' && STEP_LOCKS_ENABLED_105) return;
     if (!$('migo105ItemsBody') || !$('storageLocation105')) return;
 
-    var initial = { fields: {}, sloc: '', batches: {} };
+    var initial = { fields: {}, sloc: '', batches: {}, locs: {} };
     FIELD_IDS.forEach(function (id) { var el = $(id); if (el) initial.fields[id] = el.value; });
 
     var ready = false, dirtyEarly = false;
@@ -58,7 +58,7 @@
 
     /* ---------- collect current dirty state ---------- */
     function collect() {
-      var d = { v: 1, fields: {}, sloc: null, batches: {} };
+      var d = { v: 1, fields: {}, sloc: null, batches: {}, locs: {} };
       var any = false;
 
       FIELD_IDS.forEach(function (id) {
@@ -74,6 +74,14 @@
         var inp = row.querySelector('.batch-input');
         if (!inp || !Object.prototype.hasOwnProperty.call(initial.batches, line)) return;
         if (inp.value !== initial.batches[line]) { d.batches[line] = inp.value; any = true; }
+      });
+
+      // per-line storage location (the select in each table row; "" = same as the document location)
+      batchRows().forEach(function (row) {
+        var line = row.getAttribute('data-line');
+        var sel = row.querySelector('select.line-sloc');
+        if (!sel || sel.disabled || !Object.prototype.hasOwnProperty.call(initial.locs, line)) return;
+        if (sel.value !== initial.locs[line]) { d.locs[line] = sel.value; any = true; }
       });
       return { data: d, any: any };
     }
@@ -165,6 +173,17 @@
         if (inp && inp.value === initial.batches[line]) { inp.value = String(d.batches[line]); restored = true; }
       });
 
+      Object.keys(d.locs || {}).forEach(function (line) {
+        if (!/^\d+$/.test(line)) return;
+        var row = document.querySelector('#migo105ItemsBody tr[data-line="' + line + '"]');
+        var sel = row && row.querySelector('select.line-sloc');
+        if (!sel || sel.value !== initial.locs[line]) return;      // missing, or changed since load
+        var want = String(d.locs[line] || '');
+        var has = !want || Array.prototype.some.call(sel.options, function (o) { return o.value === want; });
+        if (has) { sel.value = want; sel.setAttribute('data-want', want); restored = true; }
+        else { notes.push('A saved storage location for line ' + line + ' is no longer available — please pick it again.'); }
+      });
+
       if (restored || notes.length) {
         notes.unshift('📝 Draft restored' + (draft.updated_at ? ' (saved ' + fmtWhen(draft.updated_at) + ')' : '') + '.');
       }
@@ -205,7 +224,7 @@
     function relevant(el) {
       if (!el) return false;
       if (el.id && FIELD_IDS.indexOf(el.id) >= 0) return true;
-      return !!(el.classList && el.classList.contains('batch-input'));
+      return !!(el.classList && (el.classList.contains('batch-input') || el.classList.contains('line-sloc')));
     }
     document.addEventListener('input',  function (e) { if (relevant(e.target)) scheduleSave(); }, true);
     document.addEventListener('change', function (e) { if (relevant(e.target)) scheduleSave(); }, true);
@@ -240,6 +259,8 @@
       batchRows().forEach(function (row) {
         var inp = row.querySelector('.batch-input');
         if (inp) initial.batches[row.getAttribute('data-line')] = inp.defaultValue;
+        var ls = row.querySelector('select.line-sloc');
+        if (ls) initial.locs[row.getAttribute('data-line')] = ls.value;
       });
 
       var j = draftResult.json;

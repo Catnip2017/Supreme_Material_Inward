@@ -142,13 +142,32 @@
   }
   // A normal line in a split document has its own storage location. Start it from the document
   // location at the top when that is filled in, so the user only has to change what differs.
+  function tableSloc(i) {
+    // the location already chosen for this line in the table's own Storage Location column
+    var sel = document.querySelector('#migo105ItemsBody tr[data-line="' + i.line + '"] select.line-sloc');
+    return sel ? String(sel.value || '').trim().toUpperCase() : '';
+  }
   function prefillNormalLocations() {
     var top = $('storageLocation105');
-    var v = top ? String(top.value || '').trim().toUpperCase() : '';
-    if (!v) return;
+    var topv = top ? String(top.value || '').trim().toUpperCase() : '';
     items.forEach(function (i) {
       var l = lines[i.item_no];
-      if (l.mode !== 'split' && !l.nloc) l.nloc = v;
+      var v = tableSloc(i) || topv;
+      if (v && l.mode !== 'split' && !l.nloc) l.nloc = v;
+    });
+  }
+  // While any line is split, the locations are chosen in this panel (per part / per normal line),
+  // so the table's own location column is switched off and ignored; it comes back when no line
+  // is split any more. Only selects switched off here are switched on again.
+  function syncTableLocations() {
+    var on = anySplit();
+    var sels = document.querySelectorAll('#migo105ItemsBody select.line-sloc');
+    Array.prototype.forEach.call(sels, function (sel) {
+      if (on) {
+        if (!sel.disabled) { sel.disabled = true; sel.setAttribute('data-msp-off', '1'); sel.title = 'Chosen in the split panel below while a line is split'; }
+      } else if (sel.getAttribute('data-msp-off')) {
+        sel.disabled = false; sel.removeAttribute('data-msp-off'); sel.title = '';
+      }
     });
   }
 
@@ -330,6 +349,7 @@
   }
 
   function render() {
+    syncTableLocations();
     // keep keyboard focus when a re-render happens while someone is typing
     var ae = document.activeElement, keep = null;
     if (ae && mount.contains(ae) && ae.getAttribute && ae.getAttribute('data-act')) {

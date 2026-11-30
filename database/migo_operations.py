@@ -174,18 +174,25 @@ def update_migo_105_items_with_batches(history_id: int, batches_by_line: list) -
                 if not isinstance(items, list):
                     return False
 
-                # Build a map of line -> batch from the input
+                # Build a map of line -> batch (and line -> own storage location) from the input
                 batch_map = {}
+                sloc_map = {}
                 for b in batches_by_line:
                     line_num = b.get("line")
                     if line_num is not None:
                         batch_map[int(line_num)] = b.get("batch", "")
+                        sloc_map[int(line_num)] = str(b.get("storage_loc_105") or "").strip()
 
-                # Apply batches to existing items
+                # Apply batches to existing items. storage_loc_105 = this line's own storage
+                # location; it is removed again when the user goes back to "same as above".
                 for item in items:
                     line_num = item.get("line")
                     if line_num is not None and int(line_num) in batch_map:
                         item["batch"] = batch_map[int(line_num)]
+                        if sloc_map.get(int(line_num)):
+                            item["storage_loc_105"] = sloc_map[int(line_num)]
+                        else:
+                            item.pop("storage_loc_105", None)
 
                 cur.execute(
                     "UPDATE migo_entries SET items_data = %s, updated_at = CURRENT_TIMESTAMP WHERE history_id = %s",

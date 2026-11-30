@@ -199,6 +199,26 @@ Dismiss Overview Tree Sidebar
     END
  
  
+Storage For Line
+    [Documentation]    The storage location for one line: the line's own "storage_location" from
+    ...    ITEMS_JSON_BATCH when it has one, otherwise the document-level default given here.
+    [Arguments]    ${items}    ${line_num_str}    ${default}
+    ${found}=    Set Variable    ${default}
+    FOR    ${item}    IN    @{items}
+        ${item_line}=      Get From Dictionary    ${item}    line    default=0
+        ${item_line_str}=  Convert To String    ${item_line}
+        IF    '${item_line_str}' == '${line_num_str}'
+            ${own}=    Get From Dictionary    ${item}    storage_location    default=${EMPTY}
+            ${own}=    Evaluate    '' if $own is None else str($own).strip()
+            IF    '${own}' != ''
+                ${found}=    Set Variable    ${own}
+            END
+            BREAK
+        END
+    END
+    RETURN    ${found}
+
+
 Fill MIGO 105 And Post
     ${mat_doc_clean}=     Clean Value    ${MATERIAL_DOC_NUMBER}
     ${storage_clean}=     Clean Value    ${STORAGE_LOCATION}
@@ -255,10 +275,12 @@ Fill MIGO 105 And Post
     Sleep    1.5s
     Dismiss Any Popup
  
-    # Fill storage location
+    # Fill storage location (this line's own location when the user chose one, else the
+    # document location -- unchanged behaviour when no line has its own)
+    ${storage_line1}=    Storage For Line    ${items}    1    ${storage_clean}
     Safe Input Text
     ...    ${det_base}/tabsTS_GOITEM/tabpOK_GOITEM_DESTINAT./ssubSUB_TS_GOITEM_DESTINATION:SAPLMIGO:0325/ctxtGOITEM-LGOBE
-    ...    ${storage_clean}
+    ...    ${storage_line1}
     Send VKey    0
     Sleep    0.5s
     Dismiss Any Popup
@@ -304,18 +326,19 @@ Fill MIGO 105 And Post
         # already done above and is left exactly as it was; this fills
         # lines 2+. Skipped if no storage location was supplied so an
         # empty value can never blank a line.
-        IF    ${line_num} > 1 and '${storage_clean}' != ''
+        ${storage_for_line}=    Storage For Line    ${items}    ${line_num_str}    ${storage_clean}
+        IF    ${line_num} > 1 and '${storage_for_line}' != ''
             Click Element
             ...    ${det_base}/tabsTS_GOITEM/tabpOK_GOITEM_DESTINAT.
             Sleep    1.5s
             Dismiss Any Popup
             Safe Input Text
             ...    ${det_base}/tabsTS_GOITEM/tabpOK_GOITEM_DESTINAT./ssubSUB_TS_GOITEM_DESTINATION:SAPLMIGO:0325/ctxtGOITEM-LGOBE
-            ...    ${storage_clean}
+            ...    ${storage_for_line}
             Send VKey    0
             Sleep    0.5s
             Dismiss Any Popup
-            Log To Console    Line ${line_num_str}: storage location '${storage_clean}' entered
+            Log To Console    Line ${line_num_str}: storage location '${storage_for_line}' entered
         END
  
         # Find batch for this line
