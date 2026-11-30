@@ -40,6 +40,7 @@ Library           OperatingSystem
 Library           String
 Library           Collections
 Library           sap_helpers.py
+Library           ${CURDIR}/item_detail_helper.py
 *** Variables ***
 ${PO_NUMBER}      ${EMPTY}
 ${ITEM_COMBO}    wnd[0]/usr/subSUB0:SAPLMEGUI:0015/subSUB3:SAPLMEVIEWS:1100/subSUB2:SAPLMEVIEWS:1200/subSUB1:SAPLMEGUI:1301/subSUB1:SAPLMEGUI:6000/cmbDYN_6000-LIST
@@ -92,6 +93,8 @@ ${COL_ITEM}    1
 ${F_DELFLAG}      btnMEPO1211-STATUSICON
 ${COL_DELFLAG}    0
 ${session}    ${NONE}
+# Screen number the recorded paths were last rebased to (see Rebase Screen Paths)
+${LAST_SCREEN}    ${EMPTY}
 # Note: ${REFCOUNT_FILE}/${REFCOUNT_LOCK_DIR} now come from
 # sap_coordination.resource (imported above) -- no longer declared here.
 
@@ -217,7 +220,21 @@ Fetch PO Line Items
     @{seen_item_nos}=    Create List
     ${row_idx}=    Set Variable    0
     ${scroll_pos}=    Set Variable    0
+    # FIX: the number of rows the grid shows at a time was hardcoded to 2. This layout shows 3
+    # (two items + a blank row), so the scan tried to scroll to row 2 although nothing can
+    # scroll, kept re-reading the same two rows and never reached the blank row that ends the
+    # scan. Read the real number from the grid (2 stays the fallback).
     ${visible_rows}=    Set Variable    2
+    ${vr_res}=    Run Keyword And Ignore Error    Evaluate    int($session.findById($TABLE).VisibleRowCount)
+    IF    '${vr_res}[0]' == 'PASS'
+        ${visible_rows}=    Set Variable    ${vr_res}[1]
+    END
+    IF    ${visible_rows} < 1
+        ${visible_rows}=    Set Variable    2
+    END
+    Log To Console    Item grid shows ${visible_rows} row(s) at a time
+    # Rows seen again in a row = the grid cannot scroll any further (end of the list)
+    ${dup_streak}=    Set Variable    0
     WHILE    True
         ${row_in_view}=    Evaluate    ${row_idx} - ${scroll_pos}
         IF    ${row_in_view} >= ${visible_rows}
@@ -347,7 +364,13 @@ Fetch PO Line Items
         ...    List Should Contain Value    ${seen_item_nos}    ${item_no_raw}
         IF    ${already_seen}
             Log To Console    WARNING: item_no ${item_no_raw} already captured earlier in this fetch -- skipping duplicate row ${row_idx} (likely caused by a scroll that didn't land). Not appending.
+            ${dup_streak}=    Evaluate    ${dup_streak} + 1
+            IF    ${dup_streak} >= 2
+                Log To Console    Rows are repeating and the grid does not scroll any further -- end of the item list, stopping scan
+                BREAK
+            END
         ELSE
+            ${dup_streak}=    Set Variable    0
             Append To List    ${seen_item_nos}    ${item_no_raw}
             Append To List    ${items}    ${row_data}
         END
@@ -373,6 +396,7 @@ Fetch PO Line Items
     # then press next-item button between reads
     # --------------------------------------------------------
     @{open_qty_list}=    Create List
+    Rebase Screen Paths   
     Run Keyword And Ignore Error    Set Combo Via Vbs    ${ITEM_COMBO}    1
     Sleep    1s
     Run Keyword And Ignore Error    Click Element    ${DELIVERY_TAB}
@@ -395,6 +419,7 @@ Fetch PO Line Items
     ${consec_fail}=    Set Variable    0
  
     FOR    ${i}    IN RANGE    ${total_rows}
+        Rebase Screen Paths 
         ${oq_path}=    Set Variable    ${OPEN_QTY_TABLE}/${F_OPENQTY}\[${COL_OPENQTY},0\]
         ${oq_res}=    Run Keyword And Ignore Error    Get Value    ${oq_path}
         Log To Console    Item ${i} Open Qty read: ${oq_res}[0] = ${oq_res}[1]
@@ -432,6 +457,7 @@ Fetch PO Line Items
     @{hsn_list}=    Create List
  
     FOR    ${i}    IN RANGE    ${total_rows}
+        Rebase Screen Paths 
         ${item_index}=    Evaluate    ${i} + 1
         ${combo_res}=    Run Keyword And Ignore Error    Set Combo Via Vbs    ${ITEM_COMBO}    ${item_index}
         Log To Console    Item ${i} combo: ${combo_res}[0]
@@ -563,59 +589,97 @@ Dismiss PO Overview Sidebar
  
  
 Ensure Item Overview And Detail Open
-    [Documentation]    Item Overview / Item Detail toggle. Detection uses
-    ...    the CLOSE-button path (fixed at screen 0015). If NOT found,
-    ...    section is closed -- press the OPEN-button path (fixed at
-    ...    screen 0016). If found, section is already open -- do nothing.
-    ...    Detection and action deliberately use DIFFERENT fixed paths
-    ...    (not a probe loop over the same path) -- looping the same
-    ...    relative path across 0015/0016 was matching the close button
-    ...    at 0015 and pressing it, closing an already-open section.
- 
-    # --- Item Overview ---
-    ${overview_close_found}=    Run Keyword And Return Status
-    ...    Element Should Be Present
-    ...    wnd[0]/usr/subSUB0:SAPLMEGUI:0015/subSUB2:SAPLMEVIEWS:1100/subSUB1:SAPLMEVIEWS:4001/btnDYN_4000-BUTTON
- 
-    IF    not ${overview_close_found}
-        Run Keyword And Ignore Error    Evaluate
-        ...    $session.findById('wnd[0]/usr/subSUB0:SAPLMEGUI:0016/subSUB2:SAPLMEVIEWS:1100/subSUB1:SAPLMEVIEWS:4001/btnDYN_4000-BUTTON').press()
-        Sleep    1s
-        Log To Console    Item Overview was closed -- opened it.
-    ELSE
-        Log To Console    Item Overview already open -- nothing to do.
+    [Documentation]    Both the Item Overview grid and the Item Detail tabs must be open
+    ...    before any data is read. Already open -> nothing is pressed. One open and the
+    ...    other closed -> only the closed one is opened (toggle buttons from the recording:
+    ...    ...subSUB2:SAPLMEVIEWS:1100/subSUB1:SAPLMEVIEWS:4001/btnDYN_4000-BUTTON and
+    ...    ...subSUB3:SAPLMEVIEWS:1100/subSUB1:SAPLMEVIEWS:4002/btnDYN_4000-BUTTON).
+    ${res}=    Run Keyword And Ignore Error    item_detail_helper.Ensure Item Sections Open    ${session}
+    Log To Console    ${res}[1]
+    IF    '${res}[0]' != 'PASS'
+        Fail    Could not open Item Overview and Item Detail: ${res}[1]
     END
- 
-    # --- Item Detail ---
-    ${detail_close_found}=    Run Keyword And Return Status
-    ...    Element Should Be Present
-    ...    wnd[0]/usr/subSUB0:SAPLMEGUI:0015/subSUB3:SAPLMEVIEWS:1100/subSUB1:SAPLMEVIEWS:4002/btnDYN_4000-BUTTON
- 
-    IF    not ${detail_close_found}
-        Run Keyword And Ignore Error    Evaluate
-        ...    $session.findById('wnd[0]/usr/subSUB0:SAPLMEGUI:0016/subSUB3:SAPLMEVIEWS:1100/subSUB1:SAPLMEVIEWS:4002/btnDYN_4000-BUTTON').press()
-        Sleep    1s
-        Log To Console    Item Detail was closed -- opened it.
-    ELSE
-        Log To Console    Item Detail already open -- nothing to do.
+    Rebase Screen Paths
+
+Rebase Screen Paths
+    [Documentation]    The SAPLMEGUI screen number in the recorded paths (0015) changes with
+    ...    the PO layout (0013, 0016, 0019 ...). This reads the real number from the item grid
+    ...    and rewrites every path that contains it, so Open Quantity, HSN/SAC, the item
+    ...    combo and the next-item buttons are found on any layout.
+    ${scr_res}=    Run Keyword And Ignore Error    item_detail_helper.Get Screen Number    ${session}
+    IF    '${scr_res}[0]' != 'PASS'
+        Log To Console    WARNING: screen number not read -- paths left as they are (${scr_res}[1])
+        RETURN
     END
- 
- 
-Select Item Detail Tab
-    [Arguments]    ${tab_key}
-    # ITEM_DETAIL tabstrip's screen number shifts (0010 / 0015 / 0019 seen
-    # so far, same pattern as the INDIA_TAB / INDIA_TAB_CHECK split above)
-    # -- probe each variant instead of hardcoding one.
-    FOR    ${scr}    IN    0010    0015    0019
-        ${candidate}=    Set Variable
-        ...    wnd[0]/usr/subSUB0:SAPLMEGUI:${scr}/subSUB3:SAPLMEVIEWS:1100/subSUB2:SAPLMEVIEWS:1200/subSUB1:SAPLMEGUI:1301/subSUB2:SAPLMEGUI:1303/tabsITEM_DETAIL/${tab_key}
-        ${found}=    Run Keyword And Return Status    Element Should Be Present    ${candidate}
-        IF    ${found}
-            Evaluate    $session.findById('${candidate}').select()
+    ${scr}=    Set Variable    ${scr_res}[1]
+    IF    '${scr}' != '${LAST_SCREEN}'
+        Log To Console    Screen number is now ${scr} (was "${LAST_SCREEN}") -- recorded paths rebased
+        Set Suite Variable    ${LAST_SCREEN}    ${scr}
+    END
+    ${tbl}=    item_detail_helper.Find Item Table Path    ${session}
+    Set Suite Variable    ${TABLE}    ${tbl}
+    ${v}=    item_detail_helper.Rebase Path    ${ITEM_COMBO}    ${scr}
+    Set Suite Variable    ${ITEM_COMBO}    ${v}
+    ${v}=    item_detail_helper.Rebase Path    ${INDIA_TAB}    ${scr}
+    Set Suite Variable    ${INDIA_TAB}    ${v}
+    ${v}=    item_detail_helper.Rebase Path    ${HSN_FIELD}    ${scr}
+    Set Suite Variable    ${HSN_FIELD}    ${v}
+    ${v}=    item_detail_helper.Rebase Path    ${BTN_NEXT_ITEM}    ${scr}
+    Set Suite Variable    ${BTN_NEXT_ITEM}    ${v}
+    ${v}=    item_detail_helper.Rebase Path    ${DELIVERY_TAB}    ${scr}
+    Set Suite Variable    ${DELIVERY_TAB}    ${v}
+    ${v}=    item_detail_helper.Rebase Path    ${OPEN_QTY_TABLE}    ${scr}
+    Set Suite Variable    ${OPEN_QTY_TABLE}    ${v}
+    ${v}=    item_detail_helper.Rebase Path    ${BTN_NEXT_ITEM_OQ}    ${scr}
+    Set Suite Variable    ${BTN_NEXT_ITEM_OQ}    ${v}
+    ${v}=    item_detail_helper.Rebase Path    ${INDIA_TAB_CHECK}    ${scr}
+    Set Suite Variable    ${INDIA_TAB_CHECK}    ${v}
+
+
+Wait For Grid Ready
+    [Documentation]    Waits (up to 5 tries, 2 s apart) until the first item row can be read.
+    ...    Each try re-reads the screen number and rebases the paths first, because the
+    ...    screen number changes when an item detail tab is selected. Logs the SAP error of
+    ...    every failed try so a path problem is visible in the console.
+    FOR    ${try}    IN RANGE    5
+        Rebase Screen Paths
+        ${first_item}=    Set Variable    ${TABLE}/${F_ITEM}\[${COL_ITEM},0\]
+        ${r}=    Run Keyword And Ignore Error    Get Value    ${first_item}
+        IF    '${r}[0]' == 'PASS'
+            Log To Console    Item grid is readable (try ${try})
             RETURN
         END
+        Log To Console    Item grid not readable yet (try ${try}): ${r}[1]
+        Sleep    2s
     END
-    Fail    None of the known screen-number variants (0010/0015/0019) had ${tab_key}.
+    Log To Console    WARNING: item grid still not readable after 5 tries -- table path: ${TABLE}
+
+ 
+Select Item Detail Tab
+
+    [Arguments]    ${tab_key}
+
+    ${res}=    Run Keyword And Ignore Error    item_detail_helper.Select Detail Tab    ${session}    ${tab_key}
+
+    IF    '${res}[0]' == 'PASS'
+
+        Log To Console    Item detail tab ${tab_key} selected -- ${res}[1]
+
+        # the tab switch can rebuild the screen (new screen number): let it settle, rebase the
+        # recorded paths and wait until the item grid is readable again. STEP 1 itself
+        # (the item grid read) is left exactly as it was.
+        Sleep    1s
+
+        Wait For Grid Ready
+
+        RETURN    ${TRUE}
+
+    END
+
+    Log To Console    WARNING: item detail tab ${tab_key} not selected -- ${res}[1]
+
+    RETURN    ${FALSE}
+ 
  
  
  
