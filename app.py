@@ -3364,7 +3364,11 @@ def run_migo_105_split():
     rf_payload = {
         "material_doc_number":          mat_doc,
         "material_doc_number_override": mat_doc,
-        "migo_105_storage_loc":         doc_loc,
+        # The robot gets NO document-level storage location in split mode: it would be typed into
+        # the parent line before the split (and into any unlisted line). Every split part and every
+        # normal line carries its own location in split_items; an empty value is never typed, so
+        # whatever SAP holds from MIGO 103 stays. doc_loc above is only the saved record.
+        "migo_105_storage_loc":         "",
         "migo_105_vendor_invoice":      data.get("vendorInvoiceDetail"),
         "migo_105_remarks":             data.get("remarks105"),
         "split_items":                  built["bot_rows"],
