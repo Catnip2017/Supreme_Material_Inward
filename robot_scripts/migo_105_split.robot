@@ -25,6 +25,11 @@ Documentation     MIGO Split Bot -- Action A05 against Material Document (R02)
 ...
 ...               Bill of Lading, Header Text, quantities and line number from 103
 ...               are never typed.
+...
+...               SPEED: instead of fixed 1-3 second sleeps the bot waits only while SAP
+...               is busy, plus a short settle time (${SAP_SETTLE}). If a screen is not
+...               ready in time on your system, raise SAP_SETTLE (for example 0.5s).
+...               Lines starting with TIME: show where the run time goes.
 Library           SapGuiLibrary    screenshots_on_error=False
 Library           Process
 Library           OperatingSystem
@@ -66,7 +71,7 @@ ${COL_EBELP}            39
 # CHECK ONLY: there is deliberately NO Robot variable for this. The bot posts only when
 # the .env file (DOTENV_PATH) contains the line CHECK_ONLY=FALSE. Missing, empty or any
 # other value = Check only. Restrict write access to that file to admins.
-${SPLIT_JSON}           ${EMPTY}
+${SPLIT_JSON}     ${EMPTY}
 # True (default) = lines whose item is NOT in the JSON are released as normal lines:
 #   STORAGE_LOCATION (when given) + Item OK, batch left as SAP shows it.
 # False = those lines are left alone and are NOT released.
@@ -92,13 +97,16 @@ ${CLASS_MESSAGES}       ${NONE}
 # Classification problems. Any entry here means the document is NOT posted.
 ${CLASS_BLOCKERS}       ${NONE}
 ${SPLIT_START_ROW}      ${0}
+# Pause after each SAP action, before checking that SAP is no longer busy
+${SAP_SETTLE}           0.2s
+${RUN_STARTED}          ${0}
 
 *** Test Cases ***
 Execute MIGO Split
     [Setup]    Initialize SAP And Login
     ${result}=    Fill MIGO Split
     Log To Console    RESULT:MIGO_SPLIT_STATUS:${result}
-    Sleep    5s
+    Sleep    1s
     [Teardown]    Finish Run
 
 *** Keywords ***
@@ -118,6 +126,8 @@ Emit Failure Result
 
 
 Initialize SAP And Login
+    ${started}=    Evaluate    __import__('time').time()
+    Set Suite Variable    ${RUN_STARTED}    ${started}
     Evaluate    __import__('dotenv').load_dotenv(__import__('os').getenv('DOTENV_PATH', '.env'), override=True)
     ${CLIENT}=      Evaluate    __import__('os').getenv('SAP_CLIENT')
     ${CONN_NAME}=   Evaluate    __import__('os').getenv('SAP_CONNECTION_NAME')
@@ -137,6 +147,7 @@ Initialize SAP And Login
 
     ${session}=    Coordinated SAP Login    ${LOGON_PATH}    ${CONN_NAME}    ${CLIENT}    ${USERNAME}    ${PASSWORD}
     Set Suite Variable    ${session}
+    Log Elapsed    login done
     Handle Multi Logon Popup
 
 
@@ -177,7 +188,7 @@ Fill MIGO Split
     # --- Step 1: MIGO ---
     Evaluate    $session.findById('wnd[0]').maximize()
     Run Transaction    MIGO
-    Sleep    3s
+    Wait SAP Ready    1s
     Dismiss Any Popup
     Dismiss Overview Tree Sidebar
     Ensure Header And Detail Open
@@ -186,11 +197,11 @@ Fill MIGO Split
     ${firstline}=    Get Firstline Path
     Evaluate    $session.findById('${firstline}/cmbGODYNPRO-ACTION').setFocus()
     Evaluate    setattr($session.findById('${firstline}/cmbGODYNPRO-ACTION'), 'key', 'A05')
-    Sleep    1s
+    Wait SAP Ready
     ${firstline}=    Get Firstline Path
     Evaluate    $session.findById('${firstline}/cmbGODYNPRO-REFDOC').setFocus()
     Evaluate    setattr($session.findById('${firstline}/cmbGODYNPRO-REFDOC'), 'key', 'R02')
-    Sleep    1s
+    Wait SAP Ready
     Log To Console    Action=A05, RefDoc=R02 (Material Document)
 
     # --- Step 3: Material Document number ---
@@ -200,7 +211,7 @@ Fill MIGO Split
     Safe Input Text    ${matdoc_path}    ${matdoc}
     Evaluate    $session.findById('${matdoc_path}').setFocus()
     Send VKey    0
-    Sleep    3s
+    Wait SAP Ready    1s
     Dismiss Any Popup
     Log To Console    Material document ${matdoc} entered
     Ensure Header And Detail Open
@@ -220,6 +231,8 @@ Fill MIGO Split
     ${groups}=    Evaluate    (lambda rows: (lambda order: [(k, [r for r in rows if str(r['item_no']).strip().lstrip('0') == k]) for k in order])(list(dict.fromkeys(str(r['item_no']).strip().lstrip('0') for r in rows))))($all_rows)
     ${n_items}=    Get Length    ${groups}
     Log To Console    SPLIT_JSON contains ${n_items} item(s): ${groups}
+
+    Log Elapsed    material document loaded
 
     # Pre-flight: compare the JSON with the table BEFORE any line is changed
     ${unlisted_before}=    Check Document Lines    ${groups}
@@ -247,6 +260,7 @@ Fill MIGO Split
 
     ${summary}=    Evaluate    ",".join($done)
     Log To Console    Items processed: ${summary}
+    Log Elapsed    all items processed
 
     # Same two optional fields the normal 105 fills
     Fill Remarks    ${groups}    ${remarks}
@@ -254,6 +268,7 @@ Fill MIGO Split
 
     # Every line to be released must have Item OK ticked (after the last field edit)
     Ensure All Lines Item OK    ${groups}
+    Log Elapsed    Item OK confirmed
 
     # --- All messages SAP showed after the Classification button, as JSON ---
     Emit Classification Messages
@@ -268,6 +283,7 @@ Fill MIGO Split
 
     # --- Final step: Check, then Post only when allowed by the .env file ---
     ${doc}=    Check And Post
+    Log Elapsed    Check / Post finished
     RETURN    ${doc}
 
 
@@ -314,11 +330,11 @@ Fill Remarks
     ${where_tab}=    Set Variable
     ...    wnd[0]/usr/ssubSUB_MAIN_CARRIER:SAPLMIGO:0003/subSUB_ITEMDETAIL:SAPLMIGO:0301/subSUB_DETAIL:SAPLMIGO:0300/tabsTS_GOITEM/tabpOK_GOITEM_DESTINAT.
     Evaluate    $session.findById('${where_tab}').select()
-    Sleep    1s
+    Wait SAP Ready
     ${sgtxt}=    Set Variable    ${where_tab}/ssubSUB_TS_GOITEM_DESTINATION:SAPLMIGO:0325/txtGOITEM-SGTXT
     Safe Input Text    ${sgtxt}    ${remarks}
     Send VKey    0
-    Sleep    1s
+    Wait SAP Ready
     Dismiss Any Popup
     Fail On SAP Error    table row ${row}    remarks
     ${chk}=    Read Field Text    ${sgtxt}
@@ -335,11 +351,11 @@ Fill Vendor Invoice Amount
     ${hdr_ext}=    Set Variable
     ...    wnd[0]/usr/ssubSUB_MAIN_CARRIER:SAPLMIGO:0003/subSUB_HEADER:SAPLMIGO:0101/subSUB_HEADER:SAPLMIGO:0100/tabsTS_GOHEAD/tabpOK_GOHEAD_EXT_1
     Evaluate    $session.findById('${hdr_ext}').select()
-    Sleep    1s
+    Wait SAP Ready
     ${field}=    Set Variable    ${hdr_ext}/ssubSUB_TS_GOHEAD_EXT_1:SAPLZIBS_MIRO_MIGO:0901/txtZIBS_AUTO_MIRO-DMBTR
     Safe Input Text    ${field}    ${invoice}
     Send VKey    0
-    Sleep    1s
+    Wait SAP Ready
     Dismiss Any Popup
     Fail On SAP Error    header    vendor invoice amount ${invoice}
     ${chk}=    Read Field Text    ${field}
@@ -358,7 +374,7 @@ Check And Post
     ...    3. Material document number read from the status bar.
     Log To Console    Clicking Check (btn[7])...
     Evaluate    $session.findById('wnd[0]/tbar[1]/btn[7]').press()
-    Sleep    2s
+    Wait SAP Ready    1s
     ${check_msg}=    Capture And Cancel Popup
     ${check_sbar}=    Read Field Text    wnd[0]/sbar
     Log To Console    CHECK -- popup: "${check_msg}" | status bar: "${check_sbar}"
@@ -376,7 +392,7 @@ Check And Post
     Log To Console    Clicking Post (1st time)...
     Evaluate    $session.findById('wnd[0]/tbar[1]/btn[23]').press()
     Sleep    3s
-    ${post_msg_1}=    Capture And Cancel Popup
+    ${post_msg_1}=    Capture And Cancel Popup    ${FALSE}
     Log To Console    POST 1 -- popup: "${post_msg_1}"
 
     ${post_msg_2}=    Set Variable    ${EMPTY}
@@ -384,7 +400,7 @@ Check And Post
         Log To Console    Popup after 1st Post -- cancelled, clicking Post (2nd time)...
         Evaluate    $session.findById('wnd[0]/tbar[1]/btn[23]').press()
         Sleep    3s
-        ${post_msg_2}=    Capture And Cancel Popup
+        ${post_msg_2}=    Capture And Cancel Popup    ${FALSE}
         Log To Console    POST 2 -- popup: "${post_msg_2}"
     ELSE
         Log To Console    No popup after 1st Post -- 2nd Post not needed.
@@ -408,6 +424,8 @@ Capture And Cancel Popup
     ...    (txtSPOP-TEXT_LINE1..4, else all texts in the popup), log it, then
     ...    CANCEL it (Cancel button btn[12], else close the window). Returns
     ...    the message, or EMPTY when there was no popup.
+    ...    strict=False is used for the popups after Post (see Wait SAP Ready).
+    [Arguments]    ${strict}=${TRUE}
     ${present}=    Run Keyword And Return Status    Element Should Be Present    wnd[1]
     IF    not ${present}
         RETURN    ${EMPTY}
@@ -420,7 +438,7 @@ Capture And Cancel Popup
     IF    not ${cancelled}
         Run Keyword And Ignore Error    Evaluate    $session.findById('wnd[1]').close()
     END
-    Sleep    1s
+    Wait SAP Ready    ${SAP_SETTLE}    ${strict}
     RETURN    ${msg}
 
 
@@ -466,14 +484,14 @@ Process One Item
     Dismiss Any Popup
     ${where_tab}=    Set Variable    ${det_base}/tabsTS_GOITEM/tabpOK_GOITEM_DESTINAT.
     Evaluate    $session.findById('${where_tab}').select()
-    Sleep    1s
+    Wait SAP Ready
     ${lgobe}=    Set Variable    ${where_tab}/ssubSUB_TS_GOITEM_DESTINATION:SAPLMIGO:0325/ctxtGOITEM-LGOBE
     # An empty STORAGE_LOCATION is not typed -- it would blank the value from 103
     IF    $sloc != ''
         Safe Input Text    ${lgobe}    ${sloc}
         Evaluate    $session.findById('${lgobe}').setFocus()
         Send VKey    0
-        Sleep    1s
+        Wait SAP Ready
         Dismiss Any Popup
     END
     ${sloc_chk}=    Read Field Text    ${lgobe}
@@ -481,13 +499,13 @@ Process One Item
     ${item_ok}=    Set Variable    ${det_base}/subSUB_DETAIL_TAKE:SAPLMIGO:0304/chkGODYNPRO-DETAIL_TAKE
     Evaluate    setattr($session.findById('${item_ok}'), 'selected', True)
     Evaluate    $session.findById('${item_ok}').setFocus()
-    Sleep    0.5s
+    Wait SAP Ready
     Log To Console    Item ${item_no}: Item OK ticked
 
     # 3. Select the EBELP row again (cursor in its EBELP cell) and Split
     Select Row By EBELP    ${item_no}
     Evaluate    $session.findById('${SPLIT_BTN}').press()
-    Sleep    2s
+    Wait SAP Ready    0.5s
     Log To Console    Item ${item_no}: Split Quantity pressed
 
     # 4. Distribute Quantity popup -- this item's rows only
@@ -502,7 +520,7 @@ Process One Item
 
     # 5. Adopt
     Evaluate    $session.findById('${SPLIT_ADOPT_BTN}').press()
-    Sleep    2s
+    Wait SAP Ready    0.5s
     ${still_open}=    Run Keyword And Return Status    Element Should Be Present    ${SPLIT_TABLE}
     IF    ${still_open}
         ${msg}=    Read Field Text    wnd[1]/sbar
@@ -624,7 +642,7 @@ Release Line
     # 1. Quantity: read only. The quantity from 103 is never overwritten.
     IF    $qty != ''
         Evaluate    $session.findById('${det_base}/tabsTS_GOITEM/tabpOK_GOITEM_QUANTITIES').select()
-        Sleep    1s
+        Wait SAP Ready
         ${qty_chk}=    Read Field Text
         ...    ${det_base}/tabsTS_GOITEM/tabpOK_GOITEM_QUANTITIES/ssubSUB_TS_GOITEM_QUANTITIES:SAPLMIGO:0315/txtGOITEM-ERFMG
         ${qty_same}=    Amounts Equal    ${qty_chk}    ${qty}
@@ -636,13 +654,13 @@ Release Line
     # 2. Storage Location (SAP may show the description instead of the code)
     ${where_tab}=    Set Variable    ${det_base}/tabsTS_GOITEM/tabpOK_GOITEM_DESTINAT.
     Evaluate    $session.findById('${where_tab}').select()
-    Sleep    1s
+    Wait SAP Ready
     ${lgobe}=    Set Variable    ${where_tab}/ssubSUB_TS_GOITEM_DESTINATION:SAPLMIGO:0325/ctxtGOITEM-LGOBE
     IF    $location != ''
         Safe Input Text    ${lgobe}    ${location}
         Evaluate    $session.findById('${lgobe}').setFocus()
         Send VKey    0
-        Sleep    1s
+        Wait SAP Ready
         Dismiss Any Popup
         Fail On SAP Error    ${label}    storage location ${location}
     END
@@ -660,14 +678,14 @@ Release Line
     ${charg}=    Set Variable    ${batch_tab}/ssubSUB_TS_GOITEM_BATCH:SAPLMIGO:0335/ctxtGOITEM-CHARG
     IF    $batch != ''
         Evaluate    $session.findById('${batch_tab}').select()
-        Sleep    1s
+        Wait SAP Ready
         ${cur}=    Read Field Text    ${charg}
         # Already correct (the field can be display-only then) -> not typed again
         IF    $cur.upper() != $batch.upper()
             Safe Input Text    ${charg}    ${batch}
             Evaluate    $session.findById('${charg}').setFocus()
             Send VKey    0
-            Sleep    1s
+            Wait SAP Ready
             Dismiss Any Popup
             Fail On SAP Error    ${label}    batch ${batch}
         END
@@ -680,7 +698,7 @@ Release Line
         # Read only, for the log: not every material has a Batch tab
         ${tab}=    Run Keyword And Ignore Error    Evaluate    $session.findById('${batch_tab}').select()
         IF    '${tab}[0]' == 'PASS'
-            Sleep    1s
+            Wait SAP Ready
             ${batch_chk}=    Read Field Text    ${charg}
             Log To Console    Item ${label}: no batch given -- SAP batch field shows "${batch_chk}"
         END
@@ -690,7 +708,7 @@ Release Line
     ${item_ok}=    Set Variable    ${det_base}/subSUB_DETAIL_TAKE:SAPLMIGO:0304/chkGODYNPRO-DETAIL_TAKE
     Evaluate    setattr($session.findById('${item_ok}'), 'selected', True)
     Evaluate    $session.findById('${item_ok}').setFocus()
-    Sleep    0.5s
+    Wait SAP Ready
     Log To Console    Item ${label}: Item OK ticked
     ${released}=    Evaluate
     ...    __import__('json').dumps({'item_no': $label, 'location': $sloc_chk, 'batch_wanted': $batch, 'qty_wanted': $qty})
@@ -709,8 +727,9 @@ Fail On SAP Error
 
 Ensure All Lines Item OK
     [Documentation]    Last gate before Check/Post. Opens every table line and reads
-    ...    Item OK. Pass 1 ticks any line that is not ticked (logged as WARN), pass 2
-    ...    reads all lines again and stops the run if one is still not ticked.
+    ...    Item OK. Pass 1 ticks any line that is not ticked (logged as WARN). Only when
+    ...    it had to tick one, pass 2 reads all lines again and stops the run if one is
+    ...    still not ticked.
     ...    With RELEASE_UNLISTED_LINES=False the unlisted lines are left alone.
     [Arguments]    ${groups}
     Read MIGO Item Table
@@ -723,6 +742,7 @@ Ensure All Lines Item OK
     ${item_ok}=    Set Variable
     ...    wnd[0]/usr/ssubSUB_MAIN_CARRIER:SAPLMIGO:0003/subSUB_ITEMDETAIL:SAPLMIGO:0301/subSUB_DETAIL:SAPLMIGO:0300/subSUB_DETAIL_TAKE:SAPLMIGO:0304/chkGODYNPRO-DETAIL_TAKE
     @{unticked}=    Create List
+    ${changed}=    Set Variable    ${FALSE}
     FOR    ${pass}    IN    1    2
         FOR    ${r}    IN    @{targets}
             Click Item Row    ${r}[row]
@@ -731,13 +751,16 @@ Ensure All Lines Item OK
             IF    ${ticked}    CONTINUE
             IF    '${pass}' == '1'
                 Log    Item ${r}[ebelp] (line ${r}[line]): Item OK was not ticked -- ticking it now    level=WARN
+                ${changed}=    Set Variable    ${TRUE}
                 Evaluate    setattr($session.findById('${item_ok}'), 'selected', True)
                 Evaluate    $session.findById('${item_ok}').setFocus()
-                Sleep    0.5s
+                Wait SAP Ready
             ELSE
                 Append To List    ${unticked}    line ${r}[line] (item ${r}[ebelp])
             END
         END
+        # Every line was already ticked: reading them all a second time changes nothing
+        IF    not ${changed}    BREAK
     END
     IF    $unticked
         Fail    Item OK could not be ticked on ${unticked} -- nothing posted
@@ -788,7 +811,7 @@ Classify All Split Rows
         ${qty_json}=    Evaluate    str($jrow.get('qty') or '').strip().replace(',', '')
         IF    $qty_json != ''
             Evaluate    $session.findById('${det_base}/tabsTS_GOITEM/tabpOK_GOITEM_QUANTITIES').select()
-            Sleep    1s
+            Wait SAP Ready
             ${qty_chk}=    Read Field Text
             ...    ${det_base}/tabsTS_GOITEM/tabpOK_GOITEM_QUANTITIES/ssubSUB_TS_GOITEM_QUANTITIES:SAPLMIGO:0315/txtGOITEM-ERFMG
             ${qty_same}=    Amounts Equal    ${qty_chk}    ${qty_json}
@@ -800,7 +823,7 @@ Classify All Split Rows
 
         # 2. Batch tab -> Classification button
         Evaluate    $session.findById('${det_base}/tabsTS_GOITEM/tabpOK_GOITEM_BATCH').select()
-        Sleep    1s
+        Wait SAP Ready
         # Batch: compared only when SAP shows one AND the JSON has one
         ${charg}=    Set Variable    ${det_base}/tabsTS_GOITEM/tabpOK_GOITEM_BATCH/ssubSUB_TS_GOITEM_BATCH:SAPLMIGO:0335/ctxtGOITEM-CHARG
         ${batch_shown}=    Read Field Text    ${charg}
@@ -811,7 +834,7 @@ Classify All Split Rows
         END
         ${sbar_before}=    Read Field Text    wnd[0]/sbar
         Evaluate    $session.findById('${det_base}/tabsTS_GOITEM/tabpOK_GOITEM_BATCH/ssubSUB_TS_GOITEM_BATCH:SAPLMIGO:0335/btnOK_BATCH_CLASS').press()
-        Sleep    2s
+        Wait SAP Ready    0.5s
 
         # 2b. Any message after pressing Classification (popup or status bar, e.g. "no class
         #     could be determined") is stored as JSON and shown in the log. If the
@@ -915,12 +938,12 @@ Close Value Popup
             RETURN
         END
         Run Keyword And Ignore Error    Evaluate    $session.findById($btn).press()
-        Sleep    1s
+        Wait SAP Ready
     END
     ${open}=    Run Keyword And Return Status    Element Should Be Present    wnd[1]
     IF    ${open}
         Run Keyword And Ignore Error    Evaluate    $session.findById('wnd[1]').close()
-        Sleep    1s
+        Wait SAP Ready
     END
 
 
@@ -958,7 +981,7 @@ Click Item Row
 
     IF    ${abs_row} < ${pos} or ${abs_row} >= ${pos} + ${visible}
         Evaluate    setattr($session.findById($GOITEM_TABLE).verticalScrollbar, 'position', ${abs_row})
-        Sleep    1s
+        Wait SAP Ready
         ${pos}=    Evaluate    int($session.findById($GOITEM_TABLE).verticalScrollbar.position)
         Log To Console    Scrolled item table: position=${pos} (row ${abs_row} was off screen)
     END
@@ -968,7 +991,7 @@ Click Item Row
     Log To Console    Clicking table row ${abs_row} -> ${btn} (visible=${visible}, scroll pos=${pos})
     Evaluate    $session.findById($btn).setFocus()
     Evaluate    $session.findById($btn).press()
-    Sleep    1.5s
+    Wait SAP Ready
 
     # Confirm the detail area loaded this row (line field shows the line no.)
     ${detail_line}=    Read Field Text
@@ -1004,7 +1027,7 @@ Return To MIGO
         IF    not ${vk}
             Log    F3 could not be sent    level=WARN
         END
-        Sleep    1.5s
+        Wait SAP Ready
         Dismiss Any Popup
         ${back2}=    Run Keyword And Return Status    Element Should Be Present    ${GOITEM_TABLE}
         IF    not ${back2} and ${try} >= 2
@@ -1013,7 +1036,7 @@ Return To MIGO
             Log    Return To MIGO: F3 did not leave the classification screen ("${sb}") -- Cancel (F12) pressed    level=WARN
             Add Classification Blocker    ${label}: classification not saved, left with Cancel (F12): "${sb}"
             Run Keyword And Ignore Error    Send VKey    12
-            Sleep    1.5s
+            Wait SAP Ready
             Dismiss Any Popup
         END
     END
@@ -1041,12 +1064,40 @@ Parse Split JSON
     RETURN    ${rows}
 
 
+Wait SAP Ready
+    [Documentation]    Replaces the fixed sleeps: pauses ${settle}, then waits only as long
+    ...    as SAP GUI reports it is busy (max about 60 seconds).
+    ...    strict=True (default): still busy after that -> the run fails (nothing posted yet).
+    ...    strict=False: used AFTER Post was pressed. The document may already be posted, so
+    ...    a long wait only logs a warning and the run carries on to read the status bar,
+    ...    instead of reporting a failure for a document that was posted.
+    [Arguments]    ${settle}=${SAP_SETTLE}    ${strict}=${TRUE}
+    Sleep    ${settle}
+    FOR    ${i}    IN RANGE    600
+        ${res}=    Run Keyword And Ignore Error    Evaluate    bool($session.Busy)
+        IF    $res[0] == 'PASS' and not $res[1]    RETURN
+        Sleep    0.1s
+    END
+    IF    not ${strict}
+        Log    SAP GUI still busy after 60 seconds (after Post) -- carrying on: ${res}[1]    level=WARN
+        Log To Console    WARNING: SAP GUI still busy after 60 seconds (after Post) -- carrying on
+        RETURN
+    END
+    Fail    SAP GUI is still busy (or not answering) after 60 seconds: ${res}[1]
+
+
+Log Elapsed
+    [Arguments]    ${step}
+    ${sec}=    Evaluate    round(__import__('time').time() - $RUN_STARTED, 1)
+    Log To Console    TIME: ${sec}s -- ${step}
+
+
 Wait For Element
     [Arguments]    ${id}    ${timeout_sec}=20
-    FOR    ${i}    IN RANGE    ${timeout_sec}
+    FOR    ${i}    IN RANGE    ${{int($timeout_sec) * 4}}
         ${found}=    Run Keyword And Return Status    Element Should Be Present    ${id}
         IF    ${found}    RETURN
-        Sleep    1s
+        Sleep    0.25s
     END
     Fail    Element ${id} did not appear within ${timeout_sec}s
 
@@ -1127,7 +1178,7 @@ Ensure Header And Detail Open
         ${found}=    Run Keyword And Return Status    Element Should Be Present    ${candidate}
         IF    ${found}
             Run Keyword And Ignore Error    Evaluate    $session.findById('${candidate}').press()
-            Sleep    1s
+            Wait SAP Ready
             Log To Console    Header data opened (${candidate})
             BREAK
         END
@@ -1137,7 +1188,7 @@ Ensure Header And Detail Open
         ${found}=    Run Keyword And Return Status    Element Should Be Present    ${candidate}
         IF    ${found}
             Run Keyword And Ignore Error    Evaluate    $session.findById('${candidate}').press()
-            Sleep    1s
+            Wait SAP Ready
             Log To Console    Item detail opened (${candidate})
             BREAK
         END
@@ -1148,12 +1199,12 @@ Dismiss Overview Tree Sidebar
     ${hide}=    Run Keyword And Return Status    SapGuiLibrary.Element Should Be Present    wnd[0]/tbar[1]/btn[21]
     IF    ${hide}
         Evaluate    $session.findById('wnd[0]/tbar[1]/btn[21]').press()
-        Sleep    2s
+        Wait SAP Ready    1s
     END
     ${tree}=    Run Keyword And Return Status    SapGuiLibrary.Element Should Be Present    ${PATH_TREE_CLOSE_BTN}
     IF    ${tree}
         Evaluate    $session.findById('${PATH_TREE_CLOSE_BTN}').pressButton('OK_CLOSE')
-        Sleep    2s
+        Wait SAP Ready    1s
     END
 
 
@@ -1190,14 +1241,16 @@ Dismiss Any Popup
     ${p1}=    Run Keyword And Return Status    Element Should Be Present    wnd[1]
     IF    ${p1}
         Run Keyword And Ignore Error    Click Element    wnd[1]/tbar[0]/btn[0]
-        Sleep    1s
+        Wait SAP Ready
     END
     ${p2}=    Run Keyword And Return Status    Element Should Be Present    wnd[2]
     IF    ${p2}
         Run Keyword And Ignore Error    Click Element    wnd[2]/tbar[0]/btn[0]
-        Sleep    1s
+        Wait SAP Ready
     END
 
 
 Close SAP Session
+    Log Elapsed    closing SAP
     Coordinated Close SAP Session    ${session}
+    Log Elapsed    run finished
