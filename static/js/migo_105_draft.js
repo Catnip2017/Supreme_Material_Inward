@@ -184,6 +184,11 @@
         else { notes.push('A saved storage location for line ' + line + ' is no longer available — please pick it again.'); }
       });
 
+      // let the split-batch panel (if it is on this page) re-read the table values that were just put back
+      if (restored && typeof window.miOnDraftRestored105 === 'function') {
+        try { window.miOnDraftRestored105(); } catch (e) { /* never block the draft */ }
+      }
+
       if (restored || notes.length) {
         notes.unshift('📝 Draft restored' + (draft.updated_at ? ' (saved ' + fmtWhen(draft.updated_at) + ')' : '') + '.');
       }

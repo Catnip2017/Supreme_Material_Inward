@@ -95,7 +95,7 @@
           '(its line items were saved before PO item numbers were kept).</div>';
         return;
       }
-      items.forEach(function (i) { lines[i.item_no] = { mode: 'normal', parts: [], nloc: '' }; });
+      items.forEach(function (i) { lines[i.item_no] = { mode: 'normal', parts: [] }; });
       render();
       getJson('/api/storage_locations', 1).then(function (r) {
         locations = (r && r.data) || [];
@@ -137,37 +137,54 @@
       while (ln.parts.length < 2) ln.parts.push(newPart());
       loadMaster(itemByNo(no).material);
     }
-    prefillNormalLocations();
     changed(true);
   }
-  // A normal line in a split document has its own storage location. Start it from the document
-  // location at the top when that is filled in, so the user only has to change what differs.
+  // A Normal line in a split document is set in the line table above, exactly like a normal MIGO 105:
+  // its Batch and its Storage Location are filled in THERE. Nothing is typed twice. Only the lines
+  // switched to Split are edited in the panel below (per part).
+  function lineRow(i) {
+    return document.querySelector('#migo105ItemsBody tr[data-line="' + i.line + '"]');
+  }
   function tableSloc(i) {
-    // the location already chosen for this line in the table's own Storage Location column
-    var sel = document.querySelector('#migo105ItemsBody tr[data-line="' + i.line + '"] select.line-sloc');
+    // the location chosen for this line in the table's own Storage Location column ('' = "same as above")
+    var row = lineRow(i);
+    var sel = row ? row.querySelector('select.line-sloc') : null;
     return sel ? String(sel.value || '').trim().toUpperCase() : '';
   }
-  function prefillNormalLocations() {
+  function topSloc() {
     var top = $('storageLocation105');
-    var topv = top ? String(top.value || '').trim().toUpperCase() : '';
-    items.forEach(function (i) {
-      var l = lines[i.item_no];
-      var v = tableSloc(i) || topv;
-      if (v && l.mode !== 'split' && !l.nloc) l.nloc = v;
-    });
+    return top ? String(top.value || '').trim().toUpperCase() : '';
   }
-  // While any line is split, the locations are chosen in this panel (per part / per normal line),
-  // so the table's own location column is switched off and ignored; it comes back when no line
-  // is split any more. Only selects switched off here are switched on again.
+  function tableBatch(i) {
+    var row = lineRow(i);
+    var inp = row ? row.querySelector('.batch-input') : null;
+    return inp ? String(inp.value || '').trim() : '';
+  }
+  // The location a Normal line really gets: its own choice in the table, else the document location at the top.
+  function normalLoc(i) { return tableSloc(i) || topSloc(); }
+  // While a line is split, the table's Storage Location for THAT line is switched off (its parts have their own
+  // locations below); Normal lines keep theirs. Only selects switched off here are switched on again.
   function syncTableLocations() {
-    var on = anySplit();
     var sels = document.querySelectorAll('#migo105ItemsBody select.line-sloc');
     Array.prototype.forEach.call(sels, function (sel) {
-      if (on) {
-        if (!sel.disabled) { sel.disabled = true; sel.setAttribute('data-msp-off', '1'); sel.title = 'Chosen in the split panel below while a line is split'; }
+      var tr = sel.closest ? sel.closest('tr[data-line]') : null;
+      var lineNo = tr ? parseInt(tr.getAttribute('data-line'), 10) : NaN;
+      var isSplit = items.some(function (i) { return i.line === lineNo && lines[i.item_no] && lines[i.item_no].mode === 'split'; });
+      if (isSplit) {
+        if (!sel.disabled) { sel.disabled = true; sel.setAttribute('data-msp-off', '1'); sel.title = 'Chosen per part in the split panel below'; }
       } else if (sel.getAttribute('data-msp-off')) {
         sel.disabled = false; sel.removeAttribute('data-msp-off'); sel.title = '';
       }
+    });
+  }
+  // The read-only "→ Batch … · Location …" line under each Normal line of a split document; it follows the table above.
+  function refreshNormalSummaries() {
+    var els = mount.querySelectorAll('[data-nsum-no]');
+    Array.prototype.forEach.call(els, function (el) {
+      var it = itemByNo(el.getAttribute('data-nsum-no'));
+      if (!it) return;
+      var b = tableBatch(it), loc = normalLoc(it);
+      el.textContent = '→ Batch: ' + (b || 'auto (SAP)') + '  ·  Location: ' + (loc || 'none chosen yet');
     });
   }
 
@@ -332,9 +349,8 @@
       '<button type="button" data-act="mode" data-no="' + esc(it.item_no) + '" data-mode="split" class="' + (split ? 'on' : '') + '">Split batch</button>' +
       '</span></div>';
     if (!split && anySplit()) {
-      h += '<div class="msp-nline"><label class="msp-f msp-dd">Storage location for this line' +
-        '<input type="text" class="msp-w-loc" autocomplete="off" value="' + esc(ln.nloc) + '" data-act="nloc" data-no="' +
-        esc(it.item_no) + '" data-p="n"><div class="msp-dd-list"></div></label></div>';
+      h += '<div class="msp-nline"><span style="color:#6b7280;font-size:12.5px">Normal line — Batch and Storage Location are set in the table above.</span> ' +
+        '<b class="msp-nsum" style="font-size:12.5px" data-nsum-no="' + esc(it.item_no) + '"></b></div>';
     }
     if (split) {
       var m = masters[it.material];
@@ -360,8 +376,8 @@
       '<span style="font-weight:400;color:#6b7280;font-size:12px">Leave a line on “Normal” to release it as usual.</span>' +
       '</div>';
     if (anySplit()) {
-      h += '<div class="msp-note" style="padding:6px 16px 0">The Storage Location at the top of the page is not needed while a line is split: ' +
-        'every split part and every normal line below has its own.</div>';
+      h += '<div class="msp-note" style="padding:6px 16px 0">Split lines are filled in below, part by part. Lines left on “Normal” keep their Batch and ' +
+        'Storage Location in the table above. The Storage Location at the top of the page is only used for a Normal line left on “same as above”.</div>';
     }
     h += items.map(lineHtml).join('');
     if (errorsShown.length) {
@@ -379,6 +395,7 @@
     h += '</div>';
     mount.innerHTML = h;
     syncMainRows();
+    refreshNormalSummaries();
     if (keep) {
       var sel = '[data-act="' + keep.act + '"]' + (keep.no != null ? '[data-no="' + keep.no + '"]' : '') +
         (keep.p != null ? '[data-p="' + keep.p + '"]' : '') + (keep.code != null ? '[data-code="' + keep.code + '"]' : '') +
@@ -405,8 +422,7 @@
       var pick = t.getAttribute('data-code');
       var hostNo = t.getAttribute('data-no'), hostPRaw = t.getAttribute('data-p');
       if (lines[hostNo]) {
-        if (hostPRaw === 'n') { lines[hostNo].nloc = pick; }
-        else if (lines[hostNo].parts[parseInt(hostPRaw, 10)]) { lines[hostNo].parts[parseInt(hostPRaw, 10)].location = pick; }
+        if (lines[hostNo].parts[parseInt(hostPRaw, 10)]) { lines[hostNo].parts[parseInt(hostPRaw, 10)].location = pick; }
         changed(true);
       }
     }
@@ -417,7 +433,6 @@
     if (!act) return;
     var no = t.getAttribute('data-no'), ln = lines[no];
     if (!ln) return;
-    if (act === 'nloc') { ln.nloc = t.value.trim().toUpperCase(); showLocList(t); scheduleSave(); updateDataPanel(); return; }
     var p = parseInt(t.getAttribute('data-p'), 10), part = ln.parts[p];
     if (!part) return;
     if (act === 'qty') { part.qty = t.value; refreshSum(no); }
@@ -546,10 +561,23 @@
       }
     }
   }
+  function onTableEdit() { refreshNormalSummaries(); updateDataPanel(); }
+  window.miOnDraftRestored105 = onTableEdit;     // called by migo_105_draft.js after it fills the table back in
   function watchMainTable() {
     var tb = $('migo105ItemsBody');
+    if (tb) {
+      tb.addEventListener('input', onTableEdit);
+      tb.addEventListener('change', onTableEdit);
+    }
+    var topEl = $('storageLocation105');
+    if (topEl) { topEl.addEventListener('input', onTableEdit); topEl.addEventListener('change', onTableEdit); }
+    // picking a location sets a hidden input directly (no event): follow the picker too
+    if (typeof window._selectStorageLocation105 === 'function') {
+      var origPick = window._selectStorageLocation105;
+      window._selectStorageLocation105 = function (loc) { origPick(loc); onTableEdit(); };
+    }
     if (!tb || !window.MutationObserver) return;
-    new MutationObserver(function () { syncMainRows(); }).observe(tb, { childList: true });
+    new MutationObserver(function () { syncMainRows(); syncTableLocations(); refreshNormalSummaries(); }).observe(tb, { childList: true, subtree: true });
   }
 
   // -------------------------------------------------------- build / check
@@ -557,7 +585,7 @@
     var out = [];
     items.forEach(function (it) {
       var ln = lines[it.item_no];
-      if (ln.mode !== 'split') { out.push({ item_no: it.item_no, mode: 'normal', location: String(ln.nloc || '').trim() }); return; }
+      if (ln.mode !== 'split') { out.push({ item_no: it.item_no, mode: 'normal', location: normalLoc(it) }); return; }
       out.push({
         item_no: it.item_no, mode: 'split',
         parts: ln.parts.map(function (p) {
@@ -585,8 +613,8 @@
       var ln = lines[it.item_no];
       var tag = 'Item ' + it.item_no;
       if (ln.mode !== 'split') {
-        var nl = String(ln.nloc || '').trim();
-        if (!nl) errs.push(tag + ': choose a storage location for this line.');
+        var nl = normalLoc(it);
+        if (!nl) errs.push(tag + ': choose a storage location for this line in the table above (or fill in the Storage Location at the top of the page).');
         else if (locations.length && !locations.some(function (l) { return String(l.code).toUpperCase() === nl.toUpperCase(); })) {
           errs.push(tag + ': ' + nl + ' is not an active storage location.');
         }
@@ -702,11 +730,10 @@
   function snapshot() {
     var any = anySplit();
     if (!any) return null;
-    var d = { v: 1, lines: {}, normal: {} };
+    var d = { v: 1, lines: {} };
     items.forEach(function (it) {
       var ln = lines[it.item_no];
       if (ln.mode === 'split') d.lines[it.item_no] = { mode: 'split', parts: ln.parts };
-      else if (ln.nloc) d.normal[it.item_no] = ln.nloc;
     });
     return d;
   }
@@ -748,12 +775,6 @@
           while (lines[no].parts.length < 2) lines[no].parts.push(newPart());
           loadMaster(itemByNo(no).material);
         });
-        if (d.normal && typeof d.normal === 'object') {
-          Object.keys(d.normal).forEach(function (no) {
-            if (lines[no] && lines[no].mode !== 'split') lines[no].nloc = String(d.normal[no] || '').trim().toUpperCase();
-          });
-        }
-        prefillNormalLocations();
         if (anySplit()) { lastSaved = JSON.stringify(snapshot()); render(); }
       }
     }).catch(function () { /* no draft */ }).then(function () { loadedDraft = true; });
