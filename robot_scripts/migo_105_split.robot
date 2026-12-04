@@ -149,6 +149,7 @@ Initialize SAP And Login
     Set Suite Variable    ${session}
     Log Elapsed    login done
     Handle Multi Logon Popup
+    Log Elapsed    login popups handled
 
 
 Handle Multi Logon Popup
@@ -190,11 +191,15 @@ Fill MIGO Split
 
     # --- Step 1: MIGO ---
     Evaluate    $session.findById('wnd[0]').maximize()
+    Log Elapsed    entering tcode MIGO
     Run Transaction    MIGO
     Wait SAP Ready    1s
+    Log Elapsed    MIGO screen is up
     Dismiss Any Popup
     Dismiss Overview Tree Sidebar
+    Log Elapsed    popups and overview tree dismissed
     Ensure Header And Detail Open
+    Log Elapsed    header and detail opened
 
     # --- Step 2: Action A05 first, then Ref Doc R02 (Material Document) ---
     ${firstline}=    Get Firstline Path
@@ -206,6 +211,7 @@ Fill MIGO Split
     Evaluate    setattr($session.findById('${firstline}/cmbGODYNPRO-REFDOC'), 'key', 'R02')
     Wait SAP Ready
     Log To Console    Action=A05, RefDoc=R02 (Material Document)
+    Log Elapsed    action A05 and ref doc R02 set
 
     # --- Step 3: Material Document number ---
     ${firstline}=    Get Firstline Path
@@ -217,6 +223,7 @@ Fill MIGO Split
     Wait SAP Ready    1s
     Dismiss Any Popup
     Log To Console    Material document ${matdoc} entered
+    Log Elapsed    material document number entered
     Ensure Header And Detail Open
 
     # --- Step 6+: every line of the document is handled in this one run ---
@@ -1093,6 +1100,7 @@ Log Elapsed
     [Arguments]    ${step}
     ${sec}=    Evaluate    round(__import__('time').time() - $RUN_STARTED, 1)
     Log To Console    TIME: ${sec}s -- ${step}
+    Log    TIME: ${sec}s -- ${step}
 
 
 Wait For Element
