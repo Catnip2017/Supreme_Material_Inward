@@ -201,6 +201,13 @@
         a.className = 'mi-jt-btn pri';
         a.href = '/view/' + encodeURIComponent(meta.historyId);
         a.textContent = 'Open invoice';
+        // open the invoice on the tab this job belongs to (MIGO 105 job -> MIGO 105 tab), not the page's default tab.
+        // Plain left-click only: a ctrl/middle-click opens another browser tab and must not leave the key behind here.
+        var jobTab = tabFor(meta.step);
+        a.addEventListener('click', function (ev) {
+          if (!jobTab || ev.button !== 0 || ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.altKey) return;
+          try { sessionStorage.setItem('mi_reload_tab', jobTab); } catch (e) { /* storage blocked: default tab */ }
+        });
         act.appendChild(a);
       }
       printFiles.forEach(function (f) {
