@@ -81,6 +81,9 @@
       '#miJobToasts{position:fixed;top:72px;right:16px;z-index:10050;display:flex;flex-direction:column;gap:10px;width:360px;max-width:calc(100vw - 32px);pointer-events:none;}' +
       '.mi-jt{pointer-events:auto;background:#fff;color:#2d3436;border-radius:10px;box-shadow:0 6px 24px rgba(0,0,0,.18);border-left:5px solid #00b894;padding:12px 14px;font-size:13px;line-height:1.4;}' +
       '.mi-jt.err{border-left-color:#e17055;}' +
+      '.mi-jt.info{border-left-color:#6c5ce7;}' +
+      '.mi-jt.info .mi-jt-title{color:#5b21b6;}' +
+      '.mi-jt-note{margin-top:6px;color:#2d3436;word-break:break-word;}' +
       '.mi-jt-head{display:flex;justify-content:space-between;align-items:flex-start;gap:8px;font-weight:700;font-size:14px;}' +
       '.mi-jt.ok .mi-jt-title{color:#00a383;}.mi-jt.err .mi-jt-title{color:#d63031;}' +
       '.mi-jt-x{background:none;border:0;cursor:pointer;font-size:15px;color:#888;padding:0 2px;line-height:1;}' +
@@ -128,6 +131,11 @@
     } catch (e) {}
   }
 
+  // The split robot's Check-only run never posts, so the job ends as "failed" -- but it is not a failure.
+  function isCheckOnly(job) {
+    return !!(job && job.result && job.result.split_outcome === 'check_only');
+  }
+
   function showEntry(entry) {
     try {
       injectCss();
@@ -135,9 +143,10 @@
       var meta = entry.meta || {};
       var ok   = job.status === 'done';
       var result = job.result || {};
+      var isCheck = !ok && isCheckOnly(job);
 
       var card = document.createElement('div');
-      card.className = 'mi-jt ' + (ok ? 'ok' : 'err');
+      card.className = 'mi-jt ' + (ok ? 'ok' : (isCheck ? 'info' : 'err'));
 
       var head = document.createElement('div');
       head.className = 'mi-jt-head';
@@ -146,7 +155,8 @@
       var isPrint = meta.step === 'zgrn_print';
       title.textContent = isPrint
         ? (ok ? '✓ Print ready' : '✗ Print failed')
-        : (ok ? '✓ ' : '✗ ') + (meta.label || 'SAP posting') + (ok ? ' posted' : ' failed');
+        : (isCheck ? 'ℹ ' + (meta.label || 'SAP') + ' check finished — nothing posted'
+                   : (ok ? '✓ ' : '✗ ') + (meta.label || 'SAP posting') + (ok ? ' posted' : ' failed'));
       var x = document.createElement('button');
       x.type = 'button'; x.className = 'mi-jt-x'; x.title = 'Dismiss'; x.textContent = '✕';
       x.onclick = function () { card.remove(); };
@@ -188,7 +198,7 @@
         });
       } else {
         var em = document.createElement('div');
-        em.className = 'mi-jt-err';
+        em.className = isCheck ? 'mi-jt-note' : 'mi-jt-err';
         var msg = String(job.error_message || result.error || (isPrint ? 'Print failed. Open the invoice to try again.' : 'Posting failed. Open the invoice to see details.'));
         em.textContent = msg.length > 240 ? msg.slice(0, 240) + '…' : msg;
         card.appendChild(em);
@@ -268,8 +278,9 @@
         // This page polled the job itself: its own inline status already shows
         // a failure, and on success the tab reloads in ~0.4s -- so carry the
         // toast over the reload. Fallback: if no reload happens, show it now.
-        if (!ok) return;
+        if (!ok && !isCheckOnly(job)) return;
         if (!claim(job.id)) return;
+        if (!ok) { showEntry(entry); return; }      // Check-only: nothing reloads, show it now
         pushCarry(entry);
         setTimeout(showCarried, 2500);
         return;
