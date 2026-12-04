@@ -120,7 +120,8 @@ Execute MIGO 103
     ${result_message}=    Evaluate    $result.get('message', $result.get('popup_message', ''))
     Log To Console    RESULT:SAP_STATUS_MSG:${result_message}
 
-    Sleep    10s
+    ${end_wait}=    End Of Run Wait Seconds
+    Sleep    ${end_wait}
     [Teardown]    Close SAP Session
  
 *** Keywords ***
@@ -149,7 +150,7 @@ Initialize SAP And Login
         Log To Console    SAP LOGIN: using shared .env credential (${USERNAME})
     END
  
-    ${session}=    Coordinated SAP Login    ${LOGON_PATH}    ${CONN_NAME}    ${CLIENT}    ${USERNAME}    ${PASSWORD}
+    ${session}=    Coordinated SAP Login    ${LOGON_PATH}    ${CONN_NAME}    ${CLIENT}    ${USERNAME}    ${PASSWORD}    ${TRUE}
     Set Suite Variable    ${session}
 
 

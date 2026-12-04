@@ -170,7 +170,11 @@ Coordinated SAP Login
     ...    left SAP Logon Pad stuck open overnight after 18 failed login
     ...    attempts. sap_bot_coordination.py got this fix first; this
     ...    file is the same fix, kept in sync.
-    [Arguments]    ${client}    ${conn_name}    ${logon_path}    ${username}    ${password}
+    ...    fast_login (2026-12): optional 6th argument, default FALSE. When TRUE the
+    ...    fixed 3s wait after Sign In is replaced by Fast Wait For Sap Screen (returns
+    ...    as soon as SAP is ready, never waits longer than 3s). Only migo_103,
+    ...    migo_105 and migo_105_split pass TRUE; every other bot keeps the old wait.
+    [Arguments]    ${client}    ${conn_name}    ${logon_path}    ${username}    ${password}    ${fast_login}=${FALSE}
 
     Register Bot Start
     Acquire Refcount Lock
@@ -250,7 +254,11 @@ Coordinated SAP Login
         # mechanism as the 2026-09-03 zgrn_print incident above. That risk
         # is accepted, not removed, by this change (confirmed with the
         # client, 2026-09-04).
-        Sleep    3s
+        IF    ${fast_login}
+            Fast Wait For Sap Screen    3
+        ELSE
+            Sleep    3s
+        END
         ${multi}=    Run Keyword And Return Status    Element Should Be Present    wnd[1]
         IF    ${multi}
             Log To Console    Multi-logon popup shown for ${username} -- selecting 'Continue with this logon and end any other logons' and proceeding with this login.

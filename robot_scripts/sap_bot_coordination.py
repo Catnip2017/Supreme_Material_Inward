@@ -494,6 +494,83 @@ def coordinated_sap_login(sap_logon_path, connection_name, client, username, pas
         release_refcount_lock()
 
 
+def _wait_for_sap_screen(max_seconds, session=None):
+    """FAST LOGIN: returns as soon as SAP shows a popup, or the first screen
+    after logon with the T-code box. Never fails: if neither is seen it simply
+    returns after max_seconds, which is the old fixed sleep."""
+    deadline = time.time() + max_seconds
+    time.sleep(0.3)
+    while time.time() < deadline:
+        try:
+            ses = session or BuiltIn().get_library_instance("SapGuiLibrary").session
+            if not ses.Busy:
+                try:
+                    ses.findById("wnd[1]")
+                    time.sleep(0.5)
+                    return True
+                except Exception:  # noqa: BLE001
+                    pass
+                if str(ses.Info.Transaction).upper() not in ("", "S000"):
+                    ses.findById("wnd[0]/tbar[0]/okcd")
+                    time.sleep(0.5)
+                    return True
+        except Exception:  # noqa: BLE001
+            pass
+        time.sleep(0.2)
+    return False
+
+
+def fast_wait_for_sap_screen(max_seconds=3):
+    """Robot keyword `Fast Wait For Sap Screen`. Used ONLY by bots that opt in
+    with fast_login=TRUE (migo_103, migo_105, migo_105_split).
+    Waits up to max_seconds (e.g. 3 or 3s) but returns early as soon as SAP is
+    ready. Never raises: on any problem it just waits the full time, i.e. it
+    behaves exactly like the fixed Sleep it replaces. Returns True if SAP
+    was ready early, False if the full time was used."""
+    try:
+        secs = float(str(max_seconds).strip().lower().rstrip("s"))
+    except Exception:  # noqa: BLE001
+        secs = 3.0
+    t0 = time.time()
+    try:
+        ready = _wait_for_sap_screen(secs)
+    except Exception:  # noqa: BLE001
+        ready = False
+    left = secs - (time.time() - t0)
+    if not ready and left > 0:
+        time.sleep(left)
+    try:
+        BuiltIn().log_to_console(
+            "FAST LOGIN: SAP ready after %.1fs (cap %.0fs)" % (time.time() - t0, secs)
+            if ready else
+            "FAST LOGIN: SAP not confirmed ready, waited the full %.0fs" % secs)
+    except Exception:  # noqa: BLE001
+        pass
+    return bool(ready)
+
+
+def end_of_run_wait_seconds(default=10):
+    """Robot keyword `End Of Run Wait Seconds` (migo_103 and migo_105).
+    The pause after the result has been printed and before the SAP session is
+    closed. Default 10 = the old fixed Sleep 10s, so nothing changes until
+    MIGO_END_WAIT_SECONDS is set in .env (0 = no wait, max 60). Missing,
+    empty, non-numeric or negative values fall back to the default."""
+    try:
+        base = float(default)
+    except (TypeError, ValueError):
+        base = 10.0
+    raw = str(os.environ.get("MIGO_END_WAIT_SECONDS", "")).strip()
+    if raw == "":
+        return base
+    try:
+        value = float(raw)
+    except ValueError:
+        return base
+    if value != value or value < 0:
+        return base
+    return min(value, 60.0)
+
+
 def _do_coordinated_sap_login(sap_logon_path, connection_name, client, username, password):
     """The actual login/window-setup work, split out from
     coordinated_sap_login() so that function can wrap this in a single

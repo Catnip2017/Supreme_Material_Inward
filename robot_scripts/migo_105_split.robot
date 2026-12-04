@@ -145,7 +145,7 @@ Initialize SAP And Login
         Log To Console    SAP LOGIN: using shared .env credential (${USERNAME})
     END
 
-    ${session}=    Coordinated SAP Login    ${LOGON_PATH}    ${CONN_NAME}    ${CLIENT}    ${USERNAME}    ${PASSWORD}
+    ${session}=    Coordinated SAP Login    ${LOGON_PATH}    ${CONN_NAME}    ${CLIENT}    ${USERNAME}    ${PASSWORD}    ${TRUE}
     Set Suite Variable    ${session}
     Log Elapsed    login done
     Handle Multi Logon Popup
@@ -158,13 +158,13 @@ Handle Multi Logon Popup
     ...    other sessions), then presses Enter. Only acts when the popup is
     ...    really the multi-logon one (radMULTI_LOGON_OPT1 exists); any other
     ...    trailing popup is dismissed afterwards.
-    Sleep    3s
+    Sleep    0.5s
     ${multi}=    Run Keyword And Return Status    Element Should Be Present    wnd[1]/usr/radMULTI_LOGON_OPT1
     IF    ${multi}
         Log To Console    Multiple-logon popup found -- choosing OPT1 (keep other sessions)
         Evaluate    setattr($session.findById('wnd[1]/usr/radMULTI_LOGON_OPT1'), 'selected', True)
         Evaluate    $session.findById('wnd[1]/tbar[0]/btn[0]').press()
-        Sleep    2s
+        Sleep    0.5s
     ELSE
         Log To Console    No multiple-logon popup
     END

@@ -35,7 +35,8 @@ Execute MIGO 105
     [Setup]    Initialize SAP And Login
     ${result}=    Fill MIGO 105 And Post
     Log To Console    RESULT:MIGO105_STATUS:${result}
-    Sleep    10s
+    ${end_wait}=    End Of Run Wait Seconds
+    Sleep    ${end_wait}
     [Teardown]    Close SAP Session
  
  
@@ -65,7 +66,7 @@ Initialize SAP And Login
     # that's no longer safe under concurrency. Coordinated SAP Login also
     # binds ${session} correctly (Bind SAP Session), replacing the old
     # Connect To Sap Session call below.
-    ${session}=    Coordinated SAP Login    ${LOGON_PATH}    ${CONN_NAME}    ${CLIENT}    ${USERNAME}    ${PASSWORD}
+    ${session}=    Coordinated SAP Login    ${LOGON_PATH}    ${CONN_NAME}    ${CLIENT}    ${USERNAME}    ${PASSWORD}    ${TRUE}
     Set Suite Variable    ${session}
 
 

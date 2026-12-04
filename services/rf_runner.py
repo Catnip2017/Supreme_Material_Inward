@@ -248,6 +248,34 @@ def _deregister_bot_and_get_remaining() -> int:
             _release_refcount_lock()
  
  
+_DEFAULT_WAKE_WAIT_SECONDS = 3.0
+_MAX_WAKE_WAIT_SECONDS = 30.0
+
+
+def _wake_wait_seconds() -> float:
+    """How long _wake_sap_session() pauses after setting the keep-awake flag.
+
+    Default 3 seconds = the old fixed wait, so nothing changes until someone
+    sets RF_WAKE_WAIT_SECONDS in the runner .env (0 = no wait, max 30).
+    Read from the .env FILE on every job, so a change needs no restart.
+    Anything missing, empty, non-numeric or negative falls back to 3.
+    """
+    raw = None
+    try:
+        raw = dotenv_values(_RF_RUNNER_ENV_PATH).get("RF_WAKE_WAIT_SECONDS")
+    except Exception:
+        raw = None
+    if raw is None or str(raw).strip() == "":
+        raw = os.environ.get("RF_WAKE_WAIT_SECONDS")
+    try:
+        value = float(str(raw).strip())
+    except (TypeError, ValueError):
+        return _DEFAULT_WAKE_WAIT_SECONDS
+    if value != value or value < 0:
+        return _DEFAULT_WAKE_WAIT_SECONDS
+    return min(value, _MAX_WAKE_WAIT_SECONDS)
+
+
 def _wake_sap_session() -> None:
     """
     Wake RDP session and ensure display is active before SAP launches.
@@ -274,9 +302,13 @@ def _wake_sap_session() -> None:
     # Step 1: Prevent sleep
     ctypes.windll.kernel32.SetThreadExecutionState(0x80000003)
  
-    # Step 2: wait for display to fully render
-    time.sleep(3)
-    logger.info("Session wake sequence complete.")
+    # Step 2: wait for display to fully render. Length is RF_WAKE_WAIT_SECONDS
+    # in .env (default 3 = unchanged; see _wake_wait_seconds()). The [RFTiming]
+    # prep= value in the log shows what was actually used.
+    wait = _wake_wait_seconds()
+    if wait > 0:
+        time.sleep(wait)
+    logger.info(f"Session wake sequence complete (waited {wait:g}s).")
  
  
 def _to_sap_date(date_str: str) -> str:
