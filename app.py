@@ -2011,6 +2011,18 @@ def api_pending_migo_103():
     return _no_store(jsonify({"success": True, "items": items}))
 
 
+@app.route("/api/pending/migo_105")
+@api_login_required
+def api_pending_migo_105():
+    """Records waiting for MIGO 105 (MIGO 103 posted, 105 not, 103 not reversed),
+    oldest first, for the 'Waiting for MIGO 105' panel. Same shape as the 103 list."""
+    if not _has_role("migo_105"):
+        return _no_store(jsonify({"success": True, "items": []}))
+    username = session.get("username") or ""
+    items = step_state.get_pending_migo_105(username)
+    return _no_store(jsonify({"success": True, "items": items}))
+
+
 @app.route("/api/draft/migo_103/<int:history_id>", methods=["GET"])
 @api_login_required
 def api_migo_103_draft_get(history_id):
@@ -2127,6 +2139,24 @@ def api_migo_103_claim(history_id):
 @api_login_required
 def api_migo_103_claim_release(history_id):
     step_state.release_claim(history_id, "migo_103", session.get("username") or "")
+    return jsonify({"success": True})
+
+
+@app.route("/api/claim/migo_105/<int:history_id>", methods=["POST"])
+@api_login_required
+def api_migo_105_claim(history_id):
+    """Heartbeat from the open MIGO 105 tab -> shows 'X is on it' to others.
+    Same rules as MIGO 103's: informational only, stale after 90s, never blocks."""
+    if _require_role_edit("migo_105"):
+        return jsonify({"success": True, "claimed": False})
+    ok = step_state.touch_claim(history_id, "migo_105", session.get("username") or "")
+    return jsonify({"success": True, "claimed": ok})
+
+
+@app.route("/api/claim/migo_105/<int:history_id>/release", methods=["POST"])
+@api_login_required
+def api_migo_105_claim_release(history_id):
+    step_state.release_claim(history_id, "migo_105", session.get("username") or "")
     return jsonify({"success": True})
 
 
@@ -3068,6 +3098,8 @@ def run_migo_105():
         "migo_105_storage_loc":         data.get("storageLocation"),
         "migo_105_vendor_invoice":      data.get("vendorInvoiceDetail"),
         "migo_105_remarks":             data.get("remarks105"),
+        # who clicked Post: the worker aims the bell entry (posted / failed) at this user
+        "_submitted_by_username":       session.get("username"),
     }
 
     job_id, err = _enqueue_sap_job(history_id, "migo_105", rf_payload)
@@ -3374,6 +3406,8 @@ def run_migo_105_split():
         "split_items":                  built["bot_rows"],
         "split_check_only":             check_only,
         "split_run_id":                 run_id,
+        # who clicked Post: the worker aims the bell entry (posted / failed) at this user
+        "_submitted_by_username":       session.get("username"),
     }
     job_id, err = _enqueue_sap_job(history_id, "migo_105", rf_payload)
     if err:

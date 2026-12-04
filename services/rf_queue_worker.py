@@ -830,6 +830,45 @@ def _finish_split_run(run_id, result: dict) -> None:
         logger.warning(f"_finish_split_run failed (non-fatal) run_id={run_id}: {e}")
 
 
+def _notify_105(history_id, payload, ok, doc="", error="", inv_no="", check_only=False):
+    """Bell entry for the ONE user who clicked Post on MIGO 105 (normal and split),
+    the same pattern MIGO 103 uses: posted / failed. A split Check-only run posts
+    nothing, so it gets its own wording instead of 'Failed'. Best-effort -- must
+    never disturb the job itself."""
+    try:
+        if not inv_no:
+            try:
+                d = get_history_details_by_id(history_id) or {}
+                inv_no = (d.get("invoice_data") or {}).get("invoice_number") or ""
+            except Exception:
+                inv_no = ""
+        label = f"Inv {inv_no or history_id}"
+        if ok:
+            _notify_submitter(
+                history_id, payload,
+                title="MIGO 105 Posted",
+                message=(f"{label} — MIGO 105 Doc {doc}" if doc else f"{label} — MIGO 105 posted"),
+                notification_type="migo_105",
+            )
+        elif check_only:
+            _notify_submitter(
+                history_id, payload,
+                title="MIGO 105 Check only — nothing posted",
+                message=f"{label} — {error or 'SAP check finished; nothing was posted.'}",
+                notification_type="migo_105",
+            )
+        else:
+            _notify_submitter(
+                history_id, payload,
+                title="MIGO 105 Failed — Manual Check Required",
+                message=f"{label} — " + (error or "MIGO 105 NOT done — SAP posting failed. Please check manually and try again."),
+                notification_type="migo_105",
+                fallback_role="migo_105",
+            )
+    except Exception as e:
+        logger.warning(f"_notify_105 failed (non-fatal) history_id={history_id}: {e}")
+
+
 def _process_migo_105(history_id: int, payload: dict) -> dict:
     """
     Inject material_doc_number AND items_data (with per-line batches) into payload
@@ -839,6 +878,7 @@ def _process_migo_105(history_id: int, payload: dict) -> dict:
     if not migo_entry:
         logger.error(f"MIGO 105 — no migo entry for history_id={history_id}")
         update_migo_105_rf_result(history_id, status="failed", error_message="No MIGO entry found")
+        _notify_105(history_id, payload, False, error="No MIGO entry found for this record.")
         return {"success": False, "error": "No MIGO entry found"}
 
     mat_doc = (
@@ -849,6 +889,7 @@ def _process_migo_105(history_id: int, payload: dict) -> dict:
     if not mat_doc:
         logger.error(f"MIGO 105 — material_doc_number empty for history_id={history_id}")
         update_migo_105_rf_result(history_id, status="failed", error_message="No material doc from MIGO 103")
+        _notify_105(history_id, payload, False, error="No material document number from MIGO 103.")
         return {"success": False, "error": "No material doc number from MIGO 103"}
 
     # Inject mat_doc and items_data into payload before sending to bot
@@ -874,6 +915,7 @@ def _process_migo_105(history_id: int, payload: dict) -> dict:
         logger.info(f"MIGO 105 complete — history_id={history_id} doc={migo_105_doc}")
         _after_posting_cleanup(history_id, "migo_105")   # drop everyone's unposted 105 drafts for this record
         _after_posting_cleanup(history_id, "migo_105_split")   # ... and the split form's drafts
+        _notify_105(history_id, payload, True, doc=migo_105_doc, inv_no=inv.get("invoice_number") or "")
 
         # FIX: was passing mat_doc here -- MIGO 103's material document
         # number (the one this MIGO 105 posting was made AGAINST, resolved
@@ -898,6 +940,8 @@ def _process_migo_105(history_id: int, payload: dict) -> dict:
             )
     else:
         update_migo_105_rf_result(history_id, status="failed", error_message=result.get("error"))
+        _notify_105(history_id, payload, False, error=result.get("error") or "",
+                    check_only=(result.get("split_outcome") == "check_only"))
     return result
 
 

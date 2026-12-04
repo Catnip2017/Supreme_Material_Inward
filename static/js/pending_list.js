@@ -30,18 +30,35 @@
 (function () {
   'use strict';
 
-  var panel = document.getElementById('migoPendingPanel');
-  if (!panel) return;
+  // One panel per step. MIGO 103's ids are unchanged; MIGO 105's end in "105".
+  // Everything below runs once per panel that exists on the page (and never twice
+  // for the same panel, even if this file is loaded by more than one tab).
+  var PANELS = [
+    { step: 'migo_103', label: 'MIGO 103', api: '/api/pending/migo_103', reloadTab: 'migo103',
+      hideKey: 'mi_mpl_hidden', tabId: 'migo103Tab', idElId: 'history_id_migo',
+      panelId: 'migoPendingPanel', listId: 'mplList', countId: 'mplCount', bodyId: 'mplBody',
+      toggleId: 'mplToggle', searchId: 'mplSearch', backId: 'mplBack', postCntId: 'mplPostCount' },
+    { step: 'migo_105', label: 'MIGO 105', api: '/api/pending/migo_105', reloadTab: 'migo105',
+      hideKey: 'mi_mpl_hidden_105', tabId: 'migo105Tab', idElId: 'history_id_migo105',
+      panelId: 'migoPendingPanel105', listId: 'mplList105', countId: 'mplCount105', bodyId: 'mplBody105',
+      toggleId: 'mplToggle105', searchId: 'mplSearch105', backId: 'mplBack105', postCntId: 'mplPostCount105' }
+  ];
 
-  var listEl   = document.getElementById('mplList');
-  var countEl  = document.getElementById('mplCount');
-  var bodyEl   = document.getElementById('mplBody');
-  var toggleEl = document.getElementById('mplToggle');
-  var searchEl = document.getElementById('mplSearch');
-  var backEl   = document.getElementById('mplBack');
-  var postCnt  = document.getElementById('mplPostCount');
-  var tabEl    = document.getElementById('migo103Tab');
-  var idEl     = document.getElementById('history_id_migo');
+  function initPanel(cfg) {
+  var panel = document.getElementById(cfg.panelId);
+  if (!panel) return;
+  if (panel.getAttribute('data-mpl-init') === '1') return;
+  panel.setAttribute('data-mpl-init', '1');
+
+  var listEl   = document.getElementById(cfg.listId);
+  var countEl  = document.getElementById(cfg.countId);
+  var bodyEl   = document.getElementById(cfg.bodyId);
+  var toggleEl = document.getElementById(cfg.toggleId);
+  var searchEl = document.getElementById(cfg.searchId);
+  var backEl   = document.getElementById(cfg.backId);
+  var postCnt  = document.getElementById(cfg.postCntId);
+  var tabEl    = document.getElementById(cfg.tabId);
+  var idEl     = document.getElementById(cfg.idElId);
   var curId    = idEl ? (parseInt(idEl.value, 10) || 0) : 0;
   var ctx      = window.MI_CTX || {};
 
@@ -49,7 +66,7 @@
   var CHECK_MS = 3000;
   var lastFetch = 0;
   var loading   = false;
-  var HIDE_KEY  = 'mi_mpl_hidden';
+  var HIDE_KEY  = cfg.hideKey;
   var items     = [];      // last list from the server
   var loaded    = false;   // true once the first fetch has answered
   var MAX_VISITS = 30;
@@ -144,7 +161,7 @@
   // Leaving via a link: land back on the MIGO 103 tab and save any draft first.
   function onNavClick(ev) {
     if (ev.button !== 0 || ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.altKey) return;
-    try { sessionStorage.setItem('mi_reload_tab', 'migo103'); } catch (e) {}   // land on this tab
+    try { sessionStorage.setItem('mi_reload_tab', cfg.reloadTab); } catch (e) {}   // land on this tab
     try { if (typeof window.miFlushDraft === 'function') window.miFlushDraft(); } catch (e) {}
     try { if (typeof window.miFlushDraft105 === 'function') window.miFlushDraft105(); } catch (e) {}
   }
@@ -245,7 +262,7 @@
       var e = document.createElement('div');
       e.className = 'mpl-empty';
       e.textContent = !loaded ? 'Loading…'
-        : (q ? 'No waiting invoice matches “' + q + '”.' : 'Nothing is waiting for MIGO 103.');
+        : (q ? 'No waiting invoice matches “' + q + '”.' : 'Nothing is waiting for ' + cfg.label + '.');
       listEl.appendChild(e);
     }
     updateBack(prev);
@@ -261,7 +278,7 @@
     if (loading) return;
     loading = true;
     lastFetch = Date.now();
-    fetch('/api/pending/migo_103', { credentials: 'same-origin', cache: 'no-store' })
+    fetch(cfg.api, { credentials: 'same-origin', cache: 'no-store' })
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (d) {
         loading = false;
@@ -311,4 +328,7 @@
   render();            // shows the Back button straight away, before the first fetch returns
   // first look as soon as the tab is shown (or right now if it already is)
   tick();
+  }   // end initPanel
+
+  PANELS.forEach(initPanel);
 })();

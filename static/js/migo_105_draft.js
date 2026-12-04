@@ -238,6 +238,32 @@
     window.addEventListener('pagehide', function () { if (saveTimer) doSave(true); });
     document.addEventListener('visibilitychange', function () { if (document.hidden && saveTimer) doSave(true); });
 
+    /* ---------- "X is on it" heartbeat (same rules as migo_103_draft.js) ---------- */
+    var tabEl = document.getElementById('migo105Tab');
+    var lastBeat = 0, wasActive = false;
+    // no heartbeat after 10 idle minutes, so an abandoned open tab stops showing "X is on it"
+    var IDLE_MS = 10 * 60 * 1000, lastActive = Date.now();
+    ['mousemove', 'keydown', 'click', 'scroll', 'touchstart'].forEach(function (ev) {
+      document.addEventListener(ev, function () { lastActive = Date.now(); }, { passive: true, capture: true });
+    });
+    function tabActive() {
+      return !document.hidden && (Date.now() - lastActive <= IDLE_MS) &&
+             (!tabEl || tabEl.classList.contains('active'));
+    }
+    function beat() {
+      var act = tabActive();
+      if (act && (!wasActive || Date.now() - lastBeat >= 20000)) {
+        lastBeat = Date.now();
+        fetch('/api/claim/' + STEP + '/' + historyId, { method: 'POST', credentials: 'same-origin' }).catch(function () {});
+      }
+      wasActive = act;
+    }
+    setInterval(beat, 5000);
+    window.addEventListener('pagehide', function () {
+      try { if (navigator.sendBeacon) navigator.sendBeacon('/api/claim/' + STEP + '/' + historyId + '/release'); } catch (e) {}
+    });
+    beat();
+
     /* ---------- load saved draft + wait for the async parts of the form ---------- */
     var draftResult = { done: false, json: null };
     fetch('/api/draft/' + STEP + '/' + historyId, { credentials: 'same-origin', cache: 'no-store' })

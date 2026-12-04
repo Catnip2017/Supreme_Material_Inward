@@ -252,3 +252,73 @@ def get_pending_migo_103(username: str, limit: int = 100, days: int = 30) -> lis
     except Exception as e:
         logger.error(f"get_pending_migo_103 failed: {e}")
         return []
+
+
+def get_pending_migo_105(username: str, limit: int = 100, days: int = 30) -> list:
+    """Records whose MIGO 103 is posted and MIGO 105 is not yet (same definition
+    as History's "MIGO 103 Done" bucket), oldest first. Records whose MIGO 103
+    was reversed are left out: MIGO 105 cannot be posted for them.
+
+    Same row shape as get_pending_migo_103 (the waiting time counts from the
+    moment MIGO 103 was posted). 'has_my_draft' is true for a saved draft of
+    either 105 form (normal or split)."""
+    sql = f"""
+        WITH active AS (
+            SELECT DISTINCT ON (history_id) history_id, status
+            FROM rf_queue
+            WHERE step = 'migo_105' AND status IN ('pending', 'running')
+            ORDER BY history_id, id DESC
+        )
+        SELECT
+            h.id,
+            COALESCE(inv.invoice_number, h.invoice_number)                      AS invoice_number,
+            COALESCE(sm.name_1, sm.name, gatein.vendor_name, inv.seller_name)   AS vendor_name,
+            COALESCE(gatein.gate_in_number, h.gate_in_number)                   AS gate_in_number,
+            h.migo_103_done_at                                                  AS migo_103_done_at,
+            active.status                                                       AS posting_status,
+            ARRAY(
+                SELECT c.username FROM step_claims c
+                WHERE c.history_id = h.id AND c.step = 'migo_105'
+                  AND c.username <> %s
+                  AND c.heartbeat_at > LOCALTIMESTAMP - INTERVAL '{CLAIM_FRESH_SECONDS} seconds'
+                ORDER BY c.heartbeat_at DESC
+            )                                                                   AS claimed_by,
+            EXISTS (
+                SELECT 1 FROM step_drafts d
+                WHERE d.history_id = h.id AND d.step IN ('migo_105', 'migo_105_split')
+                  AND d.username = %s
+            )                                                                   AS has_my_draft
+        FROM history h
+        LEFT JOIN invoice_data     inv    ON inv.id = h.id
+        LEFT JOIN gate_in_entries  gatein ON gatein.history_id = h.id
+        LEFT JOIN supplier_master  sm     ON sm.supplier = gatein.vendor_name
+        LEFT JOIN active                  ON active.history_id = h.id
+        WHERE h.migo_103 = 1
+          AND COALESCE(h.migo_105, 0) = 0
+          AND COALESCE(h.migo_103_reversed, 0) = 0
+          AND COALESCE(h.migo_103_done_at, h.created_at) >= %s
+        ORDER BY h.migo_103_done_at ASC NULLS LAST, h.id ASC
+        LIMIT %s
+    """
+    try:
+        with get_connection() as conn:
+            with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+                # migo_103_done_at is written with Python's datetime.now()
+                # (db_operations.update_history_step), so the waiting time and
+                # the 30-day window are worked out here in Python too.
+                now = datetime.now()
+                cutoff = now - timedelta(days=days)
+                cur.execute(sql, (username, username, cutoff, limit))
+                rows = []
+                for r in cur.fetchall():
+                    r = dict(r)
+                    r["claimed_by"] = list(r.get("claimed_by") or [])
+                    done = r.pop("migo_103_done_at", None)
+                    r["waiting_seconds"] = (
+                        max(0, int((now - done).total_seconds())) if done is not None else None
+                    )
+                    rows.append(r)
+                return rows
+    except Exception as e:
+        logger.error(f"get_pending_migo_105 failed: {e}")
+        return []

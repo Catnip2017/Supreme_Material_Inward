@@ -1202,6 +1202,12 @@
   };
 })();
 </script>
+{# "Your SAP posting finished" toast -- shown on this page too, so the user sees the result of a posting
+   they started wherever they are now. Only THIS user's own jobs (per-login registry). static/js/job_watcher.js #}
+<script>
+window.MI_CTX = { username: {{ (current_username or '') | tojson }}, historyId: 0, invoiceNumber: '', vendor: '' };
+</script>
+<script src="{{ static_v('js/job_watcher.js') }}"></script>
 </body>
 </html>
 <!-- ================================================ -->
