@@ -1,50 +1,50 @@
 """
 sap_bot_coordination.py
-
+ 
 Reusable SAP multi-bot coordination logic as a single Python library.
-
+ 
 Handles BOTH multi-bot scenarios:
   1. DIFFERENT SAP user IDs running concurrently (e.g. SPL_RPA + DEEPA).
   2. SAME SAP user ID running multiple concurrent GUI sessions, via
      session.createSession().
-
+ 
 FIX 1: pure OS-process actions use direct Python subprocess calls, not
 delegated through Robot's Process library.
-
+ 
 FIX 2: the refcount lock around the login sequence uses a 10-minute
 budget.
-
+ 
 FIX 3: same-ID concurrency via session.createSession() -- confirmed
 working correctly (multiple windows opening under one login, correct
 reuse of an already-logged-in user's session, no popup).
-
+ 
 FIX 4 / FIX 6 (superseded): tried preventing premature shutdown by
 declaring an expected bot count per .robot file -- too fragile in
 practice across many separate files.
-
+ 
 FIX 7 (superseded as the SOLE fix, still kept as a safety net):
 observation-based cooldown before the full saplogon.exe shutdown,
 instead of a declared count. This part was correct and stays in place
 below -- but it only governs WHEN to kill saplogon.exe as a whole
 process. It never explained why closing ONE bot's window could take
 down OTHER bots' windows too.
-
+ 
 FIX 8 (THIS VERSION) -- THE ACTUAL ROOT CAUSE:
-
+ 
   Confirmed by a real run: 4 SPL bots + 2 DEEPA bots. When one SPL bot
   finished, it killed the OTHER SPL bots' windows -- but DEEPA's
   windows were unaffected. That SPL-only, DEEPA-untouched pattern is
   the key clue: it matches exactly how SAP GUI's session/connection
   hierarchy works, not a refcount timing issue (which we'd already
   ruled out through several rounds of tuning).
-
+ 
   Here's what's actually happening: the FIRST bot for a given username
   to log in fresh becomes session[0] of that username's CONNECTION.
   Every other bot for the SAME username reuses that connection via
   .createSession(), becoming session[1], session[2], etc. -- siblings
   under that one connection. A DIFFERENT username gets its own,
   entirely separate connection.
-
+ 
   The bug: closing a session by typing "/nex" into the OK-code field
   (a transaction-code-level command) behaves differently depending on
   WHICH session you send it to. Sending /nex to session[0] -- the
@@ -57,7 +57,7 @@ FIX 8 (THIS VERSION) -- THE ACTUAL ROOT CAUSE:
   the SPL connection), its /nex close cascaded to its SPL siblings --
   while DEEPA's entirely separate connection was untouched, exactly
   matching what was observed.
-
+ 
   THE FIX: close sessions at the WINDOW level instead --
   session.findById("wnd[0]").close() -- rather than via the /nex
   transaction code. This operates on that one window specifically and
@@ -67,10 +67,10 @@ FIX 8 (THIS VERSION) -- THE ACTUAL ROOT CAUSE:
   .close() raises (e.g. an older SAP GUI Scripting API that doesn't
   expose it), since a working fallback is better than a hard failure,
   but .close() is now the default path.
-
+ 
 FIX 5: the self-healing "stale process" kill only fires when this bot
 is very likely the only one active (refcount <=1).
-
+ 
 FIX 8/9 (SUPERSEDED BY FIX 10): earlier versions closed sessions via
 wnd[0].close(), which routes through SAP's normal interactive close
 handling and can show a "Log Off?" confirmation popup when closing the
@@ -78,33 +78,33 @@ last session under a connection -- requiring the code to detect and
 click that popup correctly. This worked but added fragile popup-
 handling logic for something that has a cleaner, fully non-interactive
 alternative.
-
+ 
 FIX 10 (THIS VERSION): closes each session via the CONNECTION's own
 CloseSession() API method instead -- e.g. connection.CloseSession("ses[1]").
 This ends that one specific session directly, with NO confirmation
 dialog ever appearing at all, and without touching any sibling
 sessions under the same connection. No popup detection, no button
 text-matching -- the session is simply gone once CloseSession() returns.
-
+ 
 Install once:
     pip install robotframework pywin32
-
+ 
 Import into any .robot file with:
     Library    SapGuiLibrary
     Library    ${CURDIR}/sap_bot_coordination.py
-
+ 
 Then, in that .robot file's own *** Keywords ***:
-
+ 
     Initialize SAP And Login
         ${CLIENT}=      Evaluate    __import__('os').getenv('SAP_CLIENT')
         ${CONN_NAME}=   Evaluate    __import__('os').getenv('SAP_CONNECTION_NAME')
         ${LOGON_PATH}=  Evaluate    __import__('os').getenv('SAP_LOGON_PATH')
         ${session}=    Coordinated SAP Login    ${LOGON_PATH}    ${CONN_NAME}    ${CLIENT}    ${SAP_USERNAME}    ${SAP_PASSWORD}
         Set Suite Variable    ${session}
-
+ 
     Close SAP Session
         Coordinated Close SAP Session    ${session}
-
+ 
 Files used:
   C:\\temp\\sap_bot_refcount.txt          -- active count
   C:\\temp\\sap_bot_refcount.lock         -- mutex directory
@@ -113,40 +113,42 @@ import os
 import subprocess
 import sys
 import time
-
+ 
 import win32com.client
 from robot.libraries.BuiltIn import BuiltIn
-
+ 
 REFCOUNT_FILE = r"C:\temp\sap_bot_refcount.txt"
 REFCOUNT_LOCK_DIR = r"C:\temp\sap_bot_refcount.lock"
-
+ 
 SHORT_LOCK_MAX_ATTEMPTS = 150       # 150 x 0.2s = 30s
 SHORT_LOCK_POLL_INTERVAL = 0.2
-
+ 
 LOGIN_LOCK_MAX_ATTEMPTS = 3000      # 3000 x 0.2s = 600s = 10 minutes
 LOGIN_LOCK_POLL_INTERVAL = 0.2
-
+ 
 NEW_SESSION_WAIT_TIMEOUT = 5
 NEW_SESSION_POLL_INTERVAL = 0.5
-
+# Pause after the first screen before checking once more for a late popup
+SYSTEM_MESSAGE_SETTLE_SECONDS = 1.5
+ 
 # --- TUNE THIS if needed ------------------------------------------------
 SHUTDOWN_COOLDOWN_SECONDS = 60
 SHUTDOWN_COOLDOWN_POLL_INTERVAL = 3
 # -------------------------------------------------------------------------
-
-
+ 
+ 
 def _run(keyword, *args):
     return BuiltIn().run_keyword(keyword, *args)
-
-
+ 
+ 
 def _run_status(keyword, *args):
     return BuiltIn().run_keyword_and_return_status(keyword, *args)
-
-
+ 
+ 
 def _run_ignore_error(keyword, *args):
     BuiltIn().run_keyword_and_ignore_error(keyword, *args)
-
-
+ 
+ 
 def _saplogon_is_running():
     result = subprocess.run(
         ["tasklist", "/FI", "IMAGENAME eq saplogon.exe"],
@@ -154,19 +156,19 @@ def _saplogon_is_running():
         text=True,
     )
     return "saplogon.exe" in result.stdout
-
-
+ 
+ 
 def _start_saplogon(sap_logon_path):
     subprocess.Popen([sap_logon_path])
-
-
+ 
+ 
 def _kill_saplogon(with_tree=False):
     args = ["taskkill", "/F", "/IM", "saplogon.exe"]
     if with_tree:
         args.append("/T")
     subprocess.run(args, capture_output=True)
-
-
+ 
+ 
 def acquire_refcount_lock(max_attempts=SHORT_LOCK_MAX_ATTEMPTS, poll_interval=SHORT_LOCK_POLL_INTERVAL):
     os.makedirs(r"C:\temp", exist_ok=True)
     for _ in range(max_attempts):
@@ -180,28 +182,28 @@ def acquire_refcount_lock(max_attempts=SHORT_LOCK_MAX_ATTEMPTS, poll_interval=SH
         "proceeding anyway to avoid a permanent deadlock.",
         level="WARN",
     )
-
-
+ 
+ 
 def release_refcount_lock():
     try:
         os.rmdir(REFCOUNT_LOCK_DIR)
     except OSError:
         pass
-
-
+ 
+ 
 def _read_counter(path):
     if not os.path.exists(path):
         return 0
     with open(path) as f:
         raw = f.read().strip()
     return int(raw) if raw else 0
-
-
+ 
+ 
 def _write_counter(path, value):
     with open(path, "w") as f:
         f.write(str(value))
-
-
+ 
+ 
 def coordinated_register_bot_start():
     acquire_refcount_lock(SHORT_LOCK_MAX_ATTEMPTS, SHORT_LOCK_POLL_INTERVAL)
     try:
@@ -213,8 +215,8 @@ def coordinated_register_bot_start():
         )
     finally:
         release_refcount_lock()
-
-
+ 
+ 
 def coordinated_register_bot_end():
     acquire_refcount_lock(SHORT_LOCK_MAX_ATTEMPTS, SHORT_LOCK_POLL_INTERVAL)
     try:
@@ -227,56 +229,56 @@ def coordinated_register_bot_end():
         return new_active
     finally:
         release_refcount_lock()
-
-
+ 
+ 
 def _active_count():
     acquire_refcount_lock(SHORT_LOCK_MAX_ATTEMPTS, SHORT_LOCK_POLL_INTERVAL)
     try:
         return _read_counter(REFCOUNT_FILE)
     finally:
         release_refcount_lock()
-
-
+ 
+ 
 def coordinated_dismiss_any_popup():
     if _run_status("Element Should Be Present", "wnd[1]"):
         _run_ignore_error("Click Element", "wnd[1]/tbar[0]/btn[0]")
         time.sleep(1)
-
-
+ 
+ 
 def _get_scripting_engine():
     sap_gui_auto = win32com.client.GetObject("SAPGUI")
     return sap_gui_auto.GetScriptingEngine
-
-
+ 
+ 
 def _find_existing_session_for_user(username, connection_name):
     try:
         application = _get_scripting_engine()
     except Exception:  # noqa: BLE001
         return None
-
+ 
     target_user = username.strip().upper()
     target_conn = connection_name.strip().upper()
-
+ 
     try:
         connection_count = application.Children.Count
     except Exception:  # noqa: BLE001
         return None
-
+ 
     for i in range(connection_count):
         try:
             connection = application.Children(i)
             conn_description = str(connection.Description).strip().upper()
         except Exception:  # noqa: BLE001
             continue
-
+ 
         if target_conn not in conn_description and conn_description not in target_conn:
             continue
-
+ 
         try:
             session_count = connection.Children.Count
         except Exception:  # noqa: BLE001
             continue
-
+ 
         for j in range(session_count):
             try:
                 sess = connection.Children(j)
@@ -285,16 +287,16 @@ def _find_existing_session_for_user(username, connection_name):
                 continue
             if sess_user == target_user:
                 return sess
-
+ 
     return None
-
-
+ 
+ 
 def _create_new_session_window(existing_session, timeout=NEW_SESSION_WAIT_TIMEOUT, poll_interval=NEW_SESSION_POLL_INTERVAL):
     connection = existing_session.Parent
     before_count = connection.Children.Count
-
+ 
     existing_session.createSession()
-
+ 
     deadline = time.time() + timeout
     while time.time() < deadline:
         try:
@@ -303,18 +305,18 @@ def _create_new_session_window(existing_session, timeout=NEW_SESSION_WAIT_TIMEOU
         except Exception:  # noqa: BLE001
             pass
         time.sleep(poll_interval)
-
+ 
     return connection.Children(connection.Children.Count - 1)
-
-
+ 
+ 
 def _select_multi_logon_end_other_session(username):
     """Handles SAP's "License Information for Multiple Logons" popup
     (wnd[1]) by selecting "Continue with this logon and end any other
     logons in the system" -- instead of leaving SAP's own default
     ("Terminate this logon") selected.
-
+ 
     Two-step approach:
-
+ 
     1. Try the field ID "wnd[1]/usr/radMULTI_LOGON_OPT1" directly first.
        This is not a guess -- it's the exact ID the client's own older
        robot code (gate_in.robot, before multi-bot coordination) used
@@ -326,7 +328,7 @@ def _select_multi_logon_end_other_session(username):
        was a guess for the *other* button and is confirmed NOT to exist
        on this dialog -- "Cannot find element with id..." in a real RF
        log, 2026-09-04. OPT1 was never actually shown to be wrong.)
-
+ 
     2. If that ID isn't found (e.g. a different dialog variant), fall
        back to scanning wnd[1]'s own control tree for GuiRadioButton
        controls and picking the one whose OWN TEXT contains "continue"
@@ -334,7 +336,7 @@ def _select_multi_logon_end_other_session(username):
        order in the control tree. Position was tried before and a
        run still ended up on "Terminate this logon", so order in the
        tree is not trustworthy here.
-
+ 
     If neither step can positively identify the "Continue..." button,
     this deliberately selects nothing and returns False -- it never
     guesses, and never clicks/confirms anything itself. It is the
@@ -342,7 +344,7 @@ def _select_multi_logon_end_other_session(username):
     and to back off safely (like the old, proven Cancel/F12 behavior)
     otherwise -- see the "confirm before commit" note where this is
     called from _do_coordinated_sap_login().
-
+ 
     Returns True only when a button was positively identified AND
     successfully selected. Returns False in every other case. Never
     raises -- worst case it just logs a warning and returns False.
@@ -354,22 +356,22 @@ def _select_multi_logon_end_other_session(username):
             "and end any other logons' via wnd[1]/usr/radMULTI_LOGON_OPT1."
         )
         return True
-
+ 
     BuiltIn().log(
         f"wnd[1]/usr/radMULTI_LOGON_OPT1 wasn't found for {username} -- falling back "
         "to scanning the popup's own controls for the right radio button by its text.",
         "WARN",
     )
-
+ 
     try:
         lib = BuiltIn().get_library_instance("SapGuiLibrary")
         popup = lib.session.findById("wnd[1]")
     except Exception as exc:  # noqa: BLE001
         BuiltIn().log(f"Could not access the multi-logon popup directly: {exc}", "WARN")
         return False
-
+ 
     radio_buttons = []
-
+ 
     def _walk(control):
         try:
             children = control.Children
@@ -387,9 +389,9 @@ def _select_multi_logon_end_other_session(username):
             except Exception:  # noqa: BLE001
                 pass
             _walk(child)
-
+ 
     _walk(popup)
-
+ 
     if not radio_buttons:
         BuiltIn().log(
             f"Multi-logon popup for {username} didn't have the radio buttons "
@@ -397,7 +399,7 @@ def _select_multi_logon_end_other_session(username):
             "WARN",
         )
         return False
-
+ 
     target = None
     for rb in radio_buttons:
         try:
@@ -407,7 +409,7 @@ def _select_multi_logon_end_other_session(username):
         if "continue" in text:
             target = rb
             break
-
+ 
     if target is None:
         BuiltIn().log(
             f"Could not identify the 'Continue with this logon' radio button by "
@@ -415,7 +417,7 @@ def _select_multi_logon_end_other_session(username):
             "WARN",
         )
         return False
-
+ 
     try:
         target.Selected = True
         BuiltIn().log_to_console(
@@ -427,8 +429,8 @@ def _select_multi_logon_end_other_session(username):
     except Exception as exc:  # noqa: BLE001
         BuiltIn().log(f"Could not select the multi-logon radio button: {exc}", "WARN")
         return False
-
-
+ 
+ 
 def select_multi_logon_end_other_session(username):
     """Public alias for _select_multi_logon_end_other_session(), so
     sap_coordination.resource (the separate, pure-RF coordination
@@ -441,8 +443,8 @@ def select_multi_logon_end_other_session(username):
     different (and differently wrong) ways across the codebase before
     2026-09-04."""
     return _select_multi_logon_end_other_session(username)
-
-
+ 
+ 
 def coordinated_sap_login(sap_logon_path, connection_name, client, username, password, expected_total_bots=None):
     coordinated_register_bot_start()
     acquire_refcount_lock(LOGIN_LOCK_MAX_ATTEMPTS, LOGIN_LOCK_POLL_INTERVAL)
@@ -492,8 +494,8 @@ def coordinated_sap_login(sap_logon_path, connection_name, client, username, pas
             raise
     finally:
         release_refcount_lock()
-
-
+ 
+ 
 def _wait_for_sap_screen(max_seconds, session=None):
     """FAST LOGIN: returns as soon as SAP shows a popup, or the first screen
     after logon with the T-code box. Never fails: if neither is seen it simply
@@ -520,55 +522,35 @@ def _wait_for_sap_screen(max_seconds, session=None):
     return False
 
 
-def fast_wait_for_sap_screen(max_seconds=3):
-    """Robot keyword `Fast Wait For Sap Screen`. Used ONLY by bots that opt in
-    with fast_login=TRUE (migo_103, migo_105, migo_105_split).
-    Waits up to max_seconds (e.g. 3 or 3s) but returns early as soon as SAP is
-    ready. Never raises: on any problem it just waits the full time, i.e. it
-    behaves exactly like the fixed Sleep it replaces. Returns True if SAP
-    was ready early, False if the full time was used."""
-    try:
-        secs = float(str(max_seconds).strip().lower().rstrip("s"))
-    except Exception:  # noqa: BLE001
-        secs = 3.0
-    t0 = time.time()
-    try:
-        ready = _wait_for_sap_screen(secs)
-    except Exception:  # noqa: BLE001
-        ready = False
-    left = secs - (time.time() - t0)
-    if not ready and left > 0:
-        time.sleep(left)
-    try:
-        BuiltIn().log_to_console(
-            "FAST LOGIN: SAP ready after %.1fs (cap %.0fs)" % (time.time() - t0, secs)
-            if ready else
-            "FAST LOGIN: SAP not confirmed ready, waited the full %.0fs" % secs)
-    except Exception:  # noqa: BLE001
-        pass
-    return bool(ready)
+def _handle_late_multi_logon(username):
+    """Safety net for a multiple-logon popup that shows up late. Handles it the
+    same way as the normal check, so the generic popup dismiss never presses OK
+    on SAP's default choice ("Terminate this logon")."""
+    if not _run_status("Element Should Be Present", "wnd[1]/usr/radMULTI_LOGON_OPT1"):
+        return
+    if not _select_multi_logon_end_other_session(username):
+        _run_ignore_error("Send VKey", "wnd[1]", "12")
+        raise RuntimeError(
+            f"SAP multi-logon conflict for {username} -- the popup appeared late and "
+            "'Continue with this logon' could not be selected, so this logon was "
+            "cancelled. This job can safely retry."
+        )
+    _run_ignore_error("Click Element", "wnd[1]/tbar[0]/btn[0]")
+    time.sleep(2)
+    _wait_for_sap_screen(8)
 
 
-def end_of_run_wait_seconds(default=10):
-    """Robot keyword `End Of Run Wait Seconds` (migo_103 and migo_105).
-    The pause after the result has been printed and before the SAP session is
-    closed. Default 10 = the old fixed Sleep 10s, so nothing changes until
-    MIGO_END_WAIT_SECONDS is set in .env (0 = no wait, max 60). Missing,
-    empty, non-numeric or negative values fall back to the default."""
+def _is_message_popup_after_logon():
+    """True when the popup is NOT the multiple-logon one: the user is already
+    past the logon screen (for example SAP's "system messages" popup). If that
+    cannot be confirmed, returns False and the popup is treated as before."""
+    if _run_status("Element Should Be Present", "wnd[1]/usr/radMULTI_LOGON_OPT1"):
+        return False
     try:
-        base = float(default)
-    except (TypeError, ValueError):
-        base = 10.0
-    raw = str(os.environ.get("MIGO_END_WAIT_SECONDS", "")).strip()
-    if raw == "":
-        return base
-    try:
-        value = float(raw)
-    except ValueError:
-        return base
-    if value != value or value < 0:
-        return base
-    return min(value, 60.0)
+        ses = BuiltIn().get_library_instance("SapGuiLibrary").session
+        return str(ses.Info.Transaction).upper() not in ("", "S000")
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def _do_coordinated_sap_login(sap_logon_path, connection_name, client, username, password):
@@ -583,11 +565,11 @@ def _do_coordinated_sap_login(sap_logon_path, connection_name, client, username,
         BuiltIn().log_to_console("SAP Logon not running -- starting fresh.")
         _start_saplogon(sap_logon_path)
         time.sleep(5)
-
+ 
     existing_session = None
     if already_running:
         existing_session = _find_existing_session_for_user(username, connection_name)
-
+ 
     if existing_session is not None:
         BuiltIn().log_to_console(
             f"SAP user {username} is already logged in elsewhere -- "
@@ -598,7 +580,7 @@ def _do_coordinated_sap_login(sap_logon_path, connection_name, client, username,
             new_session.findById("wnd[0]").maximize()
         except Exception:  # noqa: BLE001
             pass
-
+ 
         # ADDED (2026-09-08): _create_new_session_window() above only
         # waits for the new window to APPEAR as a child object in SAP's
         # connection tree (Children.Count going up) -- it does not wait
@@ -618,12 +600,12 @@ def _do_coordinated_sap_login(sap_logon_path, connection_name, client, username,
         # seconds on the (fast, common) reuse path but gives the new
         # window's content time to actually finish rendering before any
         # bot starts typing into it.
-        time.sleep(2)
-
+        _wait_for_sap_screen(2, new_session)
+ 
         lib = BuiltIn().get_library_instance("SapGuiLibrary")
         lib.session = new_session
         return new_session
-
+ 
     connected = _run_status("Connect To Session")
     if not connected:
         current_active = _read_counter(REFCOUNT_FILE)
@@ -656,16 +638,20 @@ def _do_coordinated_sap_login(sap_logon_path, connection_name, client, username,
                     "Could not connect to SAP Logon after repeated retries, and other bots "
                     "appear active -- refusing to kill saplogon.exe out from under them."
                 )
-
+ 
     _run("Open Connection", connection_name)
-
+ 
     _run("Input Text", "wnd[0]/usr/txtRSYST-MANDT", client)
     _run("Input Text", "wnd[0]/usr/txtRSYST-BNAME", username)
     _run("Input Password", "wnd[0]/usr/pwdRSYST-BCODE", password)
     _run("Click Element", "wnd[0]/tbar[0]/btn[0]")
-    time.sleep(3)
+    # Up to 20s, but it returns as soon as the popup or the main screen shows,
+    # so a multiple-logon popup that arrives late is still handled below.
+    _wait_for_sap_screen(20)
 
     login_popup = _run_status("Element Should Be Present", "wnd[1]")
+    if login_popup and _is_message_popup_after_logon():
+        login_popup = False  # logon already succeeded -- dismissed further below
     if login_popup:
         # FIX 13 (2026-09-04) -- part of THE REAL "Cannot maximize window"
         # ROOT CAUSE:
@@ -736,24 +722,30 @@ def _do_coordinated_sap_login(sap_logon_path, connection_name, client, username,
                 "shown, so it cancelled its own new logon instead of guessing. This job "
                 "can safely retry."
             )
-
-    time.sleep(8)
+ 
+    _wait_for_sap_screen(8)
+    _handle_late_multi_logon(username)
+    coordinated_dismiss_any_popup()
+    # SAP's "system messages" popup can show up about a second after the first
+    # screen and would block the first T-code: settle briefly, then dismiss once more.
+    time.sleep(SYSTEM_MESSAGE_SETTLE_SECONDS)
+    _handle_late_multi_logon(username)
     coordinated_dismiss_any_popup()
     _run("Maximize Window", "0")
-
+ 
     lib = BuiltIn().get_library_instance("SapGuiLibrary")
     session = lib.session
     return session
-
-
+ 
+ 
 def coordinated_check_session_alive(session):
     try:
         _ = session.findById("wnd[0]").Text
         return True
     except Exception:  # noqa: BLE001
         return False
-
-
+ 
+ 
 def _close_this_window_only(session):
     """FIX 10: closes THIS session directly via the CONNECTION's
     CloseSession() API method, instead of clicking the window's own
@@ -764,13 +756,13 @@ def _close_this_window_only(session):
     last session under a connection), CloseSession() ends the session
     directly with NO confirmation dialog involved at all -- nothing to
     detect, nothing to click.
-
+ 
     Still session-specific, not connection-wide: closing one session
     this way does not touch sibling sessions under the same connection
     (the earlier /nex-based bug, where closing session[0] could
     cascade into ending the whole connection, doesn't apply here --
     CloseSession() always targets exactly the session ID given).
-
+ 
     Falls back to /nex only if CloseSession() itself is unavailable
     (e.g. a very old SAP GUI Scripting API), so a working fallback
     exists even in the unlikely case the primary path fails."""
@@ -782,15 +774,15 @@ def _close_this_window_only(session):
         return
     except Exception:  # noqa: BLE001
         pass
-
+ 
     # Fallback: /nex, only reached if CloseSession() itself was unavailable.
     try:
         session.findById("wnd[0]/tbar[0]/okcd").text = "/nex"
         session.findById("wnd[0]").sendVKey(0)
     except Exception:  # noqa: BLE001
         pass
-
-
+ 
+ 
 def _spawn_shutdown_watcher():
     """FIX 11 (2026-09-03): the up-to-60s "wait and see, then maybe
     kill saplogon.exe" cooldown used to run right here, inline, inside
@@ -803,14 +795,14 @@ def _spawn_shutdown_watcher():
     its own window still left the frontend showing "fetching" for
     close to a minute, only flipping once saplogon.exe itself finally
     shut down.
-
+ 
     Handing the wait-and-kill decision to a separate DETACHED process
     lets this bot's own process exit immediately once its window is
     closed, while the shared shutdown decision still happens exactly
     the same way (same 60s window, same recheck interval, same
     double-taskkill) -- just off to the side, where it can't block
     anyone's UI.
-
+ 
     stdout/stderr/stdin are all explicitly redirected to DEVNULL (not
     inherited) -- this matters specifically on Windows: if the watcher
     inherited this process's stdout/stderr pipes, rf_runner.py's
@@ -849,8 +841,8 @@ def _spawn_shutdown_watcher():
             "waiting inline.", "WARN"
         )
         _inline_shutdown_wait()
-
-
+ 
+ 
 def _inline_shutdown_wait():
     """Fallback only -- see _spawn_shutdown_watcher(). This is the
     original synchronous cooldown loop (FIX 7), kept as a safety net
@@ -866,7 +858,7 @@ def _inline_shutdown_wait():
                 "That bot (or a later one) will be responsible for the eventual shutdown."
             )
             return
-
+ 
     BuiltIn().log(
         f"Active refcount stayed at 0 for the full {SHUTDOWN_COOLDOWN_SECONDS}s cooldown -- "
         "shutting down saplogon.exe fully...", "INFO"
@@ -875,8 +867,8 @@ def _inline_shutdown_wait():
     time.sleep(2)
     _kill_saplogon(with_tree=True)
     BuiltIn().log("SAP process closed and terminated.", "INFO")
-
-
+ 
+ 
 def coordinated_close_sap_session(session):
     """Always closes THIS bot's own session window (see FIX 8 for HOW
     -- window-level close, not the connection-cascading /nex). Only
@@ -887,15 +879,17 @@ def coordinated_close_sap_session(session):
     job status the frontend is waiting on) is free to finish right
     away. See _spawn_shutdown_watcher()."""
     remaining_active = coordinated_register_bot_end()
-
+ 
     _close_this_window_only(session)
     time.sleep(2)
-
+ 
     if remaining_active > 0:
         BuiltIn().log_to_console(
             f"Another bot (or bots) still active (refcount={remaining_active}) -- "
             "this bot's window is closed, but saplogon.exe stays running for the other bot(s)."
         )
         return
-
+ 
     _spawn_shutdown_watcher()
+ 
+ 

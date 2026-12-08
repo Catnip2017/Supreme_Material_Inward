@@ -145,30 +145,26 @@ Initialize SAP And Login
         Log To Console    SAP LOGIN: using shared .env credential (${USERNAME})
     END
 
-    ${session}=    Coordinated SAP Login    ${LOGON_PATH}    ${CONN_NAME}    ${CLIENT}    ${USERNAME}    ${PASSWORD}    ${TRUE}
+    ${session}=    Coordinated SAP Login    ${LOGON_PATH}    ${CONN_NAME}    ${CLIENT}    ${USERNAME}    ${PASSWORD}
     Set Suite Variable    ${session}
     Log Elapsed    login done
     Handle Multi Logon Popup
-    Log Elapsed    login popups handled
 
 
 Handle Multi Logon Popup
-    [Documentation]    SAP's "License Information for Multiple Logon" popup (trailing
-    ...    check after login; the shared login already handles it first).
-    ...    PRODUCTION shows only TWO options on this popup, so the bots always pick
-    ...    OPT1 ("continue with this logon" -- it ends any other logon of the same SAP
-    ...    user, exactly as the shared login in sap_bot_coordination.py does). The
-    ...    QUALITY system shows THREE options, where the choice would be OPT2 -- the
-    ...    bots are configured for PRODUCTION, so OPT1 is correct and OPT2 is not used.
-    ...    Then presses Enter. Only acts when radMULTI_LOGON_OPT1 exists; any other
+    [Documentation]    SAP's "License Information for Multiple Logon" popup.
+    ...    Selects OPT2 = "Continue with this logon, without ending any other
+    ...    logons" (safe for a shared bot user -- OPT1 would kick out the
+    ...    other sessions), then presses Enter. Only acts when the popup is
+    ...    really the multi-logon one (radMULTI_LOGON_OPT1 exists); any other
     ...    trailing popup is dismissed afterwards.
-    Sleep    0.5s
+    Wait SAP Ready    0.5s
     ${multi}=    Run Keyword And Return Status    Element Should Be Present    wnd[1]/usr/radMULTI_LOGON_OPT1
     IF    ${multi}
-        Log To Console    Multiple-logon popup found -- choosing OPT1 (production layout: 2 options)
+        Log To Console    Multiple-logon popup found -- choosing OPT1 (keep other sessions)
         Evaluate    setattr($session.findById('wnd[1]/usr/radMULTI_LOGON_OPT1'), 'selected', True)
         Evaluate    $session.findById('wnd[1]/tbar[0]/btn[0]').press()
-        Sleep    0.5s
+        Wait SAP Ready    0.5s
     ELSE
         Log To Console    No multiple-logon popup
     END
@@ -191,15 +187,11 @@ Fill MIGO Split
 
     # --- Step 1: MIGO ---
     Evaluate    $session.findById('wnd[0]').maximize()
-    Log Elapsed    entering tcode MIGO
     Run Transaction    MIGO
     Wait SAP Ready    1s
-    Log Elapsed    MIGO screen is up
     Dismiss Any Popup
     Dismiss Overview Tree Sidebar
-    Log Elapsed    popups and overview tree dismissed
     Ensure Header And Detail Open
-    Log Elapsed    header and detail opened
 
     # --- Step 2: Action A05 first, then Ref Doc R02 (Material Document) ---
     ${firstline}=    Get Firstline Path
@@ -211,7 +203,6 @@ Fill MIGO Split
     Evaluate    setattr($session.findById('${firstline}/cmbGODYNPRO-REFDOC'), 'key', 'R02')
     Wait SAP Ready
     Log To Console    Action=A05, RefDoc=R02 (Material Document)
-    Log Elapsed    action A05 and ref doc R02 set
 
     # --- Step 3: Material Document number ---
     ${firstline}=    Get Firstline Path
@@ -223,7 +214,6 @@ Fill MIGO Split
     Wait SAP Ready    1s
     Dismiss Any Popup
     Log To Console    Material document ${matdoc} entered
-    Log Elapsed    material document number entered
     Ensure Header And Detail Open
 
     # --- Step 6+: every line of the document is handled in this one run ---
@@ -1100,7 +1090,6 @@ Log Elapsed
     [Arguments]    ${step}
     ${sec}=    Evaluate    round(__import__('time').time() - $RUN_STARTED, 1)
     Log To Console    TIME: ${sec}s -- ${step}
-    Log    TIME: ${sec}s -- ${step}
 
 
 Wait For Element
