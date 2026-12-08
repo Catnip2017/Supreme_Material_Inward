@@ -152,16 +152,19 @@ Initialize SAP And Login
 
 
 Handle Multi Logon Popup
-    [Documentation]    SAP's "License Information for Multiple Logon" popup.
-    ...    Selects OPT2 = "Continue with this logon, without ending any other
-    ...    logons" (safe for a shared bot user -- OPT1 would kick out the
-    ...    other sessions), then presses Enter. Only acts when the popup is
-    ...    really the multi-logon one (radMULTI_LOGON_OPT1 exists); any other
+    [Documentation]    SAP's "License Information for Multiple Logon" popup (trailing
+    ...    check after login; the shared login already handles it first).
+    ...    PRODUCTION shows only TWO options on this popup, so the bots always pick
+    ...    OPT1 ("continue with this logon" -- it ends any other logon of the same SAP
+    ...    user, exactly as the shared login in sap_bot_coordination.py does). The
+    ...    QUALITY system shows THREE options, where the choice would be OPT2 -- the
+    ...    bots are configured for PRODUCTION, so OPT1 is correct and OPT2 is not used.
+    ...    Then presses Enter. Only acts when radMULTI_LOGON_OPT1 exists; any other
     ...    trailing popup is dismissed afterwards.
     Wait SAP Ready    0.5s
     ${multi}=    Run Keyword And Return Status    Element Should Be Present    wnd[1]/usr/radMULTI_LOGON_OPT1
     IF    ${multi}
-        Log To Console    Multiple-logon popup found -- choosing OPT1 (keep other sessions)
+        Log To Console    Multiple-logon popup found -- choosing OPT1 (production layout: 2 options)
         Evaluate    setattr($session.findById('wnd[1]/usr/radMULTI_LOGON_OPT1'), 'selected', True)
         Evaluate    $session.findById('wnd[1]/tbar[0]/btn[0]').press()
         Wait SAP Ready    0.5s
