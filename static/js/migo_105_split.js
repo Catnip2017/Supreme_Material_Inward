@@ -95,7 +95,7 @@
           '(its line items were saved before PO item numbers were kept).</div>';
         return;
       }
-      items.forEach(function (i) { lines[i.item_no] = { mode: 'normal', parts: [] }; });
+      items.forEach(function (i) { lines[i.item_no] = { mode: 'normal', parts: [], cls: { on: false, chars: {}, extra: [] } }; });
       render();
       getJson('/api/storage_locations', 1).then(function (r) {
         locations = (r && r.data) || [];
@@ -113,6 +113,36 @@
   }
   function anySplit() {
     return items.some(function (i) { return lines[i.item_no] && lines[i.item_no].mode === 'split'; });
+  }
+  // A Normal line can also get a classification (characteristics) without any split. It is sent as "chars" on
+  // the normal line; the server hands the robot ONE row for the item and the robot classifies it.
+  function anyClassified() {
+    return items.some(function (i) { var l = lines[i.item_no]; return l && l.mode !== 'split' && l.cls && l.cls.on; });
+  }
+  // the split route (and this panel's rules) is used when a line is split OR classified; otherwise the normal 105 runs
+  function usesPanel() { return anySplit() || anyClassified(); }
+  // data-p is a part number, or "c" for the classification of a Normal line
+  function partOf(ln, pAttr) {
+    return String(pAttr) === 'c' ? ln.cls : ln.parts[parseInt(pAttr, 10)];
+  }
+  function collectChars(holder) {
+    var chars = [];
+    Object.keys(holder.chars).forEach(function (code) {
+      var c = holder.chars[code];
+      if (c && String(c.value || '').trim()) chars.push({ code: code, description: c.description, value: c.value, text: c.text || '' });
+    });
+    holder.extra.forEach(function (x) {
+      if (String(x.value || '').trim() || String(x.description || '').trim()) {
+        chars.push({ code: '', description: String(x.description || '').trim(), value: String(x.value || '').trim(), text: '' });
+      }
+    });
+    return chars;
+  }
+  function toggleCls(no) {
+    var ln = lines[no]; if (!ln || ln.mode === 'split') return;
+    ln.cls.on = !ln.cls.on;
+    if (ln.cls.on) loadMaster(itemByNo(no).material);
+    changed(true);
   }
   function itemByNo(no) {
     for (var i = 0; i < items.length; i++) if (items[i].item_no === no) return items[i];
@@ -348,9 +378,16 @@
       '<button type="button" data-act="mode" data-no="' + esc(it.item_no) + '" data-mode="normal" class="' + (split ? '' : 'on') + '">Normal</button>' +
       '<button type="button" data-act="mode" data-no="' + esc(it.item_no) + '" data-mode="split" class="' + (split ? 'on' : '') + '">Split batch</button>' +
       '</span></div>';
-    if (!split && anySplit()) {
+    if (!split && usesPanel()) {
       h += '<div class="msp-nline"><span style="color:#6b7280;font-size:12.5px">Normal line — Batch and Storage Location are set in the table above.</span> ' +
         '<b class="msp-nsum" style="font-size:12.5px" data-nsum-no="' + esc(it.item_no) + '"></b></div>';
+    }
+    if (!split) {
+      h += '<div class="msp-cls" style="padding:6px 16px 2px"><label style="font-size:13px;cursor:pointer"><input type="checkbox" data-act="cls" data-no="' + esc(it.item_no) + '"' +
+        (ln.cls.on ? ' checked' : '') + '> Add classification (characteristics) to this line</label></div>';
+      if (ln.cls.on) {
+        h += '<div class="msp-parts">' + masterNote(masters[it.material]) + charsHtml(it.item_no, 'c', ln.cls, masters[it.material]) + '</div>';
+      }
     }
     if (split) {
       var m = masters[it.material];
@@ -373,9 +410,9 @@
                code: ae.getAttribute('data-code'), x: ae.getAttribute('data-x'), pos: ae.selectionStart };
     }
     var h = '<div class="msp-card"><div class="msp-head"><span>✂ Split batch release (optional)</span>' +
-      '<span style="font-weight:400;color:#6b7280;font-size:12px">Leave a line on “Normal” to release it as usual.</span>' +
+      '<span style="font-weight:400;color:#6b7280;font-size:12px">Leave a line on “Normal” to release it as usual, or tick “Add classification” on it.</span>' +
       '</div>';
-    if (anySplit()) {
+    if (usesPanel()) {
       h += '<div class="msp-note" style="padding:6px 16px 0">Split lines are filled in below, part by part. Lines left on “Normal” keep their Batch and ' +
         'Storage Location in the table above. The Storage Location at the top of the page is only used for a Normal line left on “same as above”.</div>';
     }
@@ -410,12 +447,13 @@
     var t = e.target.closest ? e.target.closest('[data-act]') : null;
     if (!t || !mount.contains(t)) return;
     var act = t.getAttribute('data-act'), no = t.getAttribute('data-no');
-    var ln = no ? lines[no] : null, p = parseInt(t.getAttribute('data-p'), 10);
+    var ln = no ? lines[no] : null, pRaw = t.getAttribute('data-p'), p = parseInt(pRaw, 10);
     if (act === 'mode') { setMode(no, t.getAttribute('data-mode')); }
+    else if (act === 'cls') { toggleCls(no); }
     else if (act === 'add' && ln && ln.parts.length < MAX_PARTS) { ln.parts.push(newPart()); changed(true); }
     else if (act === 'del' && ln && ln.parts.length > 2) { ln.parts.splice(p, 1); changed(true); }
-    else if (act === 'xadd' && ln) { ln.parts[p].extra.push({ description: '', value: '' }); changed(true); }
-    else if (act === 'xdel' && ln) { ln.parts[p].extra.splice(parseInt(t.getAttribute('data-x'), 10), 1); changed(true); }
+    else if (act === 'xadd' && ln && partOf(ln, pRaw)) { partOf(ln, pRaw).extra.push({ description: '', value: '' }); changed(true); }
+    else if (act === 'xdel' && ln && partOf(ln, pRaw)) { partOf(ln, pRaw).extra.splice(parseInt(t.getAttribute('data-x'), 10), 1); changed(true); }
     else if (act === 'showdata') { showData = !showData; render(); }
     else if (act === 'showbot') { showBot = !showBot; if (showBot) { loadBotPreview(); } render(); }
     else if (act === 'locpick') {
@@ -433,12 +471,12 @@
     if (!act) return;
     var no = t.getAttribute('data-no'), ln = lines[no];
     if (!ln) return;
-    var p = parseInt(t.getAttribute('data-p'), 10), part = ln.parts[p];
+    var pRaw = t.getAttribute('data-p'), p = parseInt(pRaw, 10), part = partOf(ln, pRaw);
     if (!part) return;
     if (act === 'qty') { part.qty = t.value; refreshSum(no); }
     else if (act === 'batch') { part.batch = t.value; }
     else if (act === 'loc') { part.location = t.value.trim().toUpperCase(); showLocList(t); }
-    else if (act === 'char') { setChar(no, p, t); }
+    else if (act === 'char') { setChar(no, pRaw, t); }
     else if (act === 'xdesc') { part.extra[parseInt(t.getAttribute('data-x'), 10)].description = t.value; }
     else if (act === 'xval') { part.extra[parseInt(t.getAttribute('data-x'), 10)].value = t.value; }
     scheduleSave();
@@ -448,7 +486,7 @@
     var t = e.target, act = t.getAttribute && t.getAttribute('data-act');
     if (act === 'char') {
       var no = t.getAttribute('data-no');
-      if (lines[no]) { setChar(no, parseInt(t.getAttribute('data-p'), 10), t); scheduleSave(); updateDataPanel(); }
+      if (lines[no]) { setChar(no, t.getAttribute('data-p'), t); scheduleSave(); updateDataPanel(); }
     }
     if (t.id === 'mspCheckOnly') { checkOnly = !!t.checked; }
   });
@@ -464,7 +502,8 @@
   });
 
   function setChar(no, p, t) {
-    var part = lines[no].parts[p], code = t.getAttribute('data-code');
+    var part = partOf(lines[no], p), code = t.getAttribute('data-code');
+    if (!part) return;
     var chars = charsOf(itemByNo(no).material);
     var def = null;
     for (var i = 0; i < chars.length; i++) if (chars[i].code === code) def = chars[i];
@@ -585,20 +624,16 @@
     var out = [];
     items.forEach(function (it) {
       var ln = lines[it.item_no];
-      if (ln.mode !== 'split') { out.push({ item_no: it.item_no, mode: 'normal', location: normalLoc(it) }); return; }
+      if (ln.mode !== 'split') {
+        var nrow = { item_no: it.item_no, mode: 'normal', location: normalLoc(it) };
+        if (ln.cls && ln.cls.on) { var cc = collectChars(ln.cls); if (cc.length) nrow.chars = cc; }
+        out.push(nrow);
+        return;
+      }
       out.push({
         item_no: it.item_no, mode: 'split',
         parts: ln.parts.map(function (p) {
-          var chars = [];
-          Object.keys(p.chars).forEach(function (code) {
-            var c = p.chars[code];
-            if (c && String(c.value || '').trim()) chars.push({ code: code, description: c.description, value: c.value, text: c.text || '' });
-          });
-          p.extra.forEach(function (x) {
-            if (String(x.value || '').trim() || String(x.description || '').trim()) {
-              chars.push({ code: '', description: String(x.description || '').trim(), value: String(x.value || '').trim(), text: '' });
-            }
-          });
+          var chars = collectChars(p);
           return { qty: String(p.qty || '').trim(), location: String(p.location || '').trim(), batch: String(p.batch || '').trim(), chars: chars };
         })
       });
@@ -617,6 +652,15 @@
         if (!nl) errs.push(tag + ': choose a storage location for this line in the table above (or fill in the Storage Location at the top of the page).');
         else if (locations.length && !locations.some(function (l) { return String(l.code).toUpperCase() === nl.toUpperCase(); })) {
           errs.push(tag + ': ' + nl + ' is not an active storage location.');
+        }
+        if (ln.cls && ln.cls.on) {
+          var cch = collectChars(ln.cls);
+          if (!cch.some(function (c) { return String(c.value || '').trim(); })) {
+            errs.push(tag + ': enter at least one characteristic value, or untick "Add classification".');
+          }
+          ln.cls.extra.forEach(function (x) {
+            if (String(x.value || '').trim() && !String(x.description || '').trim()) errs.push(tag + ': a characteristic value has no name.');
+          });
         }
         return;
       }
@@ -655,7 +699,7 @@
     var orig = window.submitMigo105;
     if (typeof orig !== 'function') return;
     window.submitMigo105 = function () {
-      if (!anySplit()) return orig.apply(this, arguments);
+      if (!usesPanel()) return orig.apply(this, arguments);
       if (typeof POST_LOCKED_105 !== 'undefined' && POST_LOCKED_105 &&
           typeof STEP_LOCKS_ENABLED_105 !== 'undefined' && STEP_LOCKS_ENABLED_105) {
         showToast('⏸ MIGO 103 must be completed before posting MIGO 105.', 'warning');
@@ -728,12 +772,12 @@
   // ------------------------------------------------------------- drafts
   function draftUrl() { return '/api/draft/migo_105_split/' + historyId; }
   function snapshot() {
-    var any = anySplit();
-    if (!any) return null;
+    if (!usesPanel()) return null;
     var d = { v: 1, lines: {} };
     items.forEach(function (it) {
       var ln = lines[it.item_no];
       if (ln.mode === 'split') d.lines[it.item_no] = { mode: 'split', parts: ln.parts };
+      else if (ln.cls && ln.cls.on) d.lines[it.item_no] = { mode: 'normal', cls: { chars: ln.cls.chars, extra: ln.cls.extra } };
     });
     return d;
   }
@@ -763,6 +807,15 @@
       if (d && d.lines) {
         Object.keys(d.lines).forEach(function (no) {
           var src = d.lines[no];
+          if (lines[no] && src && src.mode === 'normal' && src.cls && typeof src.cls === 'object') {
+            lines[no].cls = {
+              on: true,
+              chars: (src.cls.chars && typeof src.cls.chars === 'object' && !Array.isArray(src.cls.chars)) ? src.cls.chars : {},
+              extra: Array.isArray(src.cls.extra) ? src.cls.extra : []
+            };
+            loadMaster(itemByNo(no).material);
+            return;
+          }
           if (!lines[no] || !src || src.mode !== 'split' || !Array.isArray(src.parts)) return;
           lines[no].mode = 'split';
           lines[no].parts = src.parts.slice(0, MAX_PARTS).map(function (p) {
@@ -775,7 +828,7 @@
           while (lines[no].parts.length < 2) lines[no].parts.push(newPart());
           loadMaster(itemByNo(no).material);
         });
-        if (anySplit()) { lastSaved = JSON.stringify(snapshot()); render(); }
+        if (usesPanel()) { lastSaved = JSON.stringify(snapshot()); render(); }
       }
     }).catch(function () { /* no draft */ }).then(function () { loadedDraft = true; });
   }

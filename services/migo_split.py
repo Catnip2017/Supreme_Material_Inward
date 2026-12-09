@@ -13,7 +13,12 @@ What the browser sends (all of it is re-checked here, nothing is trusted):
                     "chars": [{"code": "SPS0067", "description": "SILICONE OIL (PDMS)",
                                "value": "0010", "text": "WACKER FLUID 1000"}]},
                    {...}]},
-        {"item_no": "20", "mode": "normal"}]}
+        {"item_no": "20", "mode": "normal"},
+        {"item_no": "30", "mode": "normal", "location": "1010",
+         "chars": [{"code": "SPS0067", "description": "SILICONE OIL (PDMS)", "value": "0010"}]}]}
+
+    A normal line may carry "chars" (a classification without any split). It goes to the robot as
+    ONE row for the item; the robot treats exactly one row as a normal line and classifies it.
 
 What the robot gets (one row per split part, one row per normal line):
 
@@ -242,8 +247,13 @@ def build_split_request(
             errors.append("PO item %s was sent twice." % key)
             continue
         chosen[key] = ln
-    if not any(str(c.get("mode")) == "split" for c in chosen.values()):
-        errors.append("No line is set to split batch.")
+    def _has_classification(c):
+        chars = c.get("chars") if str(c.get("mode")) != "split" else None
+        return isinstance(chars, list) and any(
+            isinstance(x, dict) and str(x.get("value") if x.get("value") is not None else "").strip()
+            for x in chars)
+    if not any(str(c.get("mode")) == "split" or _has_classification(c) for c in chosen.values()):
+        errors.append("No line is set to split batch or to get a classification.")
 
     normal_batch = {}
     for b in _as_dict_list(line_batches):
@@ -282,9 +292,20 @@ def build_split_request(
                 errors.append("%s: choose a storage location." % label_line)
             elif allowed_locations is not None and nloc.upper() not in allowed_locations:
                 errors.append("%s: storage location %s is not an active location." % (label_line, nloc))
+            n_chars = []
+            raw_n_chars = (ln or {}).get("chars")
+            if isinstance(raw_n_chars, list) and raw_n_chars:
+                n_master = master_for(material) or {}
+                n_chars = _clean_part_chars(raw_n_chars, n_master.get("chars") or [], label_line, errors, warnings)
+                if not n_chars:
+                    warnings.append("%s: no usable characteristic value was left, the line is released "
+                                    "without a classification." % label_line)
             bot_rows.append({"item_no": key, "location": nloc, "batch": batch,
-                             "characteristics": []})
-            entry_lines.append({"item_no": key, "mode": "normal", "batch": batch, "location": nloc})
+                             "characteristics": n_chars})
+            n_entry = {"item_no": key, "mode": "normal", "batch": batch, "location": nloc}
+            if n_chars:
+                n_entry["characteristics"] = n_chars
+            entry_lines.append(n_entry)
             continue
 
         # ---- SPLIT line ----
@@ -344,6 +365,8 @@ def build_split_request(
         "bot_rows": bot_rows if ok else [],
         "entry": {"lines": entry_lines},
         "summary": {"lines": len(items), "split_lines": sum(1 for e in entry_lines if e["mode"] == "split"),
+                    "classified_lines": sum(1 for e in entry_lines
+                                            if e["mode"] == "normal" and e.get("characteristics")),
                     "parts": n_parts},
     }
 
