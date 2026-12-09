@@ -23,6 +23,30 @@ from config.logger import get_logger
 from services.robot_lock import acquire_robot_lock, release_robot_lock
  
 logger = get_logger(__name__)
+
+# The full robot console output of every run (TIME:, READBACK, RESULT: lines...) is
+# written to application.log at DEBUG level, so a run can be read back later. The
+# cap only stops one runaway run from flooding the file: past it, the start and the
+# end are kept and the middle is dropped.
+_STDOUT_LOG_LIMIT = 100_000
+_STDOUT_LOG_HEAD = 20_000
+
+
+def _log_rf_stdout(stdout, script_name, timed_out=False):
+    try:
+        if isinstance(stdout, bytes):
+            stdout = stdout.decode("utf-8", errors="replace")
+        stdout = stdout or ""
+        shown = stdout
+        if len(stdout) > _STDOUT_LOG_LIMIT:
+            left_out = len(stdout) - _STDOUT_LOG_LIMIT
+            shown = (stdout[:_STDOUT_LOG_HEAD]
+                     + f"\n... [{left_out} characters left out of the log] ...\n"
+                     + stdout[-(_STDOUT_LOG_LIMIT - _STDOUT_LOG_HEAD):])
+        label = "RF stdout (before the time-out)" if timed_out else "RF stdout"
+        logger.debug(f"{label} [{script_name}, {len(stdout)} chars]:\n{shown}")
+    except Exception as e:
+        logger.warning(f"Could not log RF stdout: {e}")
  
 # FIX: same CWD-dependent dotenv issue as config/config.py and
 # dms_upload_runner.py -- dotenv_values() with no path searches upward from
@@ -434,7 +458,7 @@ def _run_rf_script(
         stderr = result.stderr or ""
         combined = stdout + "\n" + stderr
  
-        logger.debug(f"RF stdout (first 2000 chars): {stdout[:2000]}")
+        _log_rf_stdout(stdout, script_name)
         if stderr:
             logger.warning(f"RF stderr: {stderr[:500]}")
  
@@ -468,6 +492,7 @@ def _run_rf_script(
         timeout_stdout = getattr(timeout_exc, "stdout", None) or ""
         timeout_stderr = getattr(timeout_exc, "stderr", None) or ""
         timeout_combined = (timeout_stdout or "") + "\n" + (timeout_stderr or "")
+        _log_rf_stdout(timeout_stdout, script_name, timed_out=True)
         # FIX: real production bug -- when subprocess.run(timeout=...) fires,
         # Python kills the immediate `python -m robot` child process, but
         # saplogon.exe (launched by the robot script's own `Start Process`
