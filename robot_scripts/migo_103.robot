@@ -5,7 +5,7 @@ Library           Process
 Library           OperatingSystem
 Library           String
 Library           DateTime
-Library           Collections
+Library           Collections 
 Library           sap_helpers.py
 Library           ${CURDIR}/sap_bot_coordination.py
  
@@ -19,6 +19,7 @@ ${GR_SLIP_NO}       ${EMPTY}
 ${HEADER_TEXT}      ${EMPTY}
 ${REMARKS}          ${EMPTY}
 ${ITEMS_JSON}       []
+
 # WARNING (2026-08-25): ${ITEMS_JSON} above is NOT used anywhere in this
 # script -- it's a leftover declaration. Confirmed real-world confusion from
 # this: a manual test run set ${ITEMS_JSON} to a real payload but left
@@ -37,6 +38,13 @@ ${ITEMS_JSON_B64}    W10=
 # .pressButton() method isn't exposed by SapGuiLibrary's own keywords.
 ${PATH_TREE_CLOSE_BTN}    wnd[0]/shellcont/shell/shellcont[1]/shell[0]
 ${session}          ${NONE}
+
+# SPEED: pause after each SAP action, before checking that SAP is no longer busy.
+# Raise it (for example 0.5s) if a screen is not ready in time on your system.
+${SAP_SETTLE}       0.2s
+${RUN_STARTED}      ${0}
+# Extra pause after login for SAP's late "system messages" popup
+${SYSTEM_MESSAGE_SETTLE}    1.5s
 
 # --- MIGO item overview grid (ADDED 2026-08-21 -- EBELP-based matching) ----
 # Used to read the live grid and match each incoming item by PO Item Number
@@ -61,6 +69,7 @@ ${COL_GOITEM_MAKTX}     1
 Execute MIGO 103
     [Setup]    Initialize SAP And Login
     ${result_raw}=    Fill MIGO 103 And Post
+    Log Elapsed    Post step finished
     # FIX (2026-08-24): CONFIRMED PRODUCTION BUG. Fill MIGO 103 And Post's
     # RETURN builds its value as literal text -- {"status": "...", ...} with
     # ${} substitutions inside -- which in Robot Framework is just a STRING,
@@ -126,6 +135,8 @@ Execute MIGO 103
  
 *** Keywords ***
 Initialize SAP And Login
+    ${started}=    Evaluate    __import__('time').time()
+    Set Suite Variable    ${RUN_STARTED}    ${started}
     # Evaluate    __import__('dotenv').load_dotenv()
     Evaluate    __import__('dotenv').load_dotenv(__import__('os').getenv('DOTENV_PATH', '.env'), override=True)
     ${CLIENT}=      Evaluate    __import__('os').getenv('SAP_CLIENT')
@@ -152,6 +163,7 @@ Initialize SAP And Login
  
     ${session}=    Coordinated SAP Login    ${LOGON_PATH}    ${CONN_NAME}    ${CLIENT}    ${USERNAME}    ${PASSWORD}    ${TRUE}
     Set Suite Variable    ${session}
+    Log Elapsed    login done
 
 
 Get Firstline Path
@@ -200,7 +212,7 @@ Ensure Header And Detail Open
     IF    '${header_open_path}' != '${EMPTY}'
         Run Keyword And Ignore Error
         ...    Evaluate    $session.findById('${header_open_path}').press()
-        Sleep    1s
+        Wait SAP Ready    0.5s
         Log To Console    Header data was closed -- opened it (${header_open_path}).
     ELSE
         Log To Console    Header data already open -- leaving as is.
@@ -221,11 +233,13 @@ Ensure Header And Detail Open
     IF    '${detail_open_path}' != '${EMPTY}'
         Run Keyword And Ignore Error
         ...    Evaluate    $session.findById('${detail_open_path}').press()
-        Sleep    1s
+        Wait SAP Ready    0.5s
         Log To Console    Item detail was closed -- opened it (${detail_open_path}).
     ELSE
         Log To Console    Item detail already open -- leaving as is.
     END
+
+
 
 # Connect To Sap Session / Acquire Refcount Lock / Release Refcount Lock /
 # Register Bot Start / Register Bot End -- REMOVED (2026-09-03). This bot
@@ -392,7 +406,7 @@ Extract MIGO Item Table
             ${scroll_pos}=    Set Variable    ${row_idx}
             Run Keyword And Ignore Error
             ...    Evaluate    setattr($session.findById('${GOITEM_TABLE}').verticalScrollbar, 'position', ${scroll_pos})
-            Sleep    0.5s
+            Wait SAP Ready
 
             ${actual_pos_res}=    Run Keyword And Ignore Error
             ...    Evaluate    $session.findById('${GOITEM_TABLE}').verticalScrollbar.position
@@ -402,7 +416,7 @@ Extract MIGO Item Table
                 Log To Console    WARNING: MIGO item grid scroll to ${scroll_pos} did not land (grid reports position ${actual_pos_res}[1]) -- retrying once.
                 Run Keyword And Ignore Error
                 ...    Evaluate    setattr($session.findById('${GOITEM_TABLE}').verticalScrollbar, 'position', ${scroll_pos})
-                Sleep    0.8s
+                Wait SAP Ready    0.8s
                 ${actual_pos_res2}=    Run Keyword And Ignore Error
                 ...    Evaluate    $session.findById('${GOITEM_TABLE}').verticalScrollbar.position
                 ${scroll_confirmed2}=    Run Keyword And Return Status
@@ -473,13 +487,13 @@ Dismiss Overview Tree Sidebar
     IF    ${hide_overview_status}
         Evaluate    $session.findById('wnd[0]').maximize()
         Evaluate    $session.findById('wnd[0]/tbar[1]/btn[21]').press()
-        Sleep    2s
+        Wait SAP Ready    1s
     END
  
     ${tree_close_status}=    Run Keyword And Return Status    SapGuiLibrary.Element Should Be Present    ${PATH_TREE_CLOSE_BTN}
     IF    ${tree_close_status}
         Evaluate    $session.findById('${PATH_TREE_CLOSE_BTN}').pressButton('OK_CLOSE')
-        Sleep    2s
+        Wait SAP Ready    1s
     END
  
  
@@ -511,7 +525,7 @@ Fill MIGO 103 And Post
  
     # --- Step 1: Navigate to MIGO ---
     Run Transaction    MIGO
-    Sleep    3s
+    Wait SAP Ready    1s
     Dismiss Any Popup
     Dismiss Overview Tree Sidebar
     Ensure Header And Detail Open      
@@ -541,14 +555,14 @@ Fill MIGO 103 And Post
     # is a function call, so it's a valid expression instead.
     Evaluate    setattr($session.findById('${firstline}/cmbGODYNPRO-ACTION'), 'key', 'A01')
     #Evaluate    $session.findById('${firstline}/cmbGODYNPRO-ACTION').setFocus()
-    Sleep    0.5s
+    Wait SAP Ready
  
     ${firstline}=    Get Firstline Path
  
     # Force reference to Purchase Order (R01)
     Evaluate    setattr($session.findById('${firstline}/cmbGODYNPRO-REFDOC'), 'key', 'R01')
     Evaluate    $session.findById('${firstline}/cmbGODYNPRO-REFDOC').setFocus()
-    Sleep    0.5s
+    Wait SAP Ready
  
     ${firstline}=    Get Firstline Path
  
@@ -561,7 +575,7 @@ Fill MIGO 103 And Post
     Safe Input Text    ${firstline}/subSUB_FIRSTLINE_REFDOC:SAPLMIGO:2000/ctxtGODYNPRO-PO_NUMBER    ${po_clean}
  
     Send VKey    0
-    Sleep    3s
+    Wait SAP Ready    1s
     Dismiss Any Popup
 
     # ADDED (2026-09-04): SAP can reject the PO right here, the instant
@@ -593,6 +607,7 @@ Fill MIGO 103 And Post
     # EBELP (PO Item Number), instead of guessing a grid row from array
     # position.
     @{item_rows}=    Extract MIGO Item Table
+    Log Elapsed    PO loaded and item table read
 
     # --- Step 3: Header Fields ---
     ${hdr_base}=    Set Variable
@@ -624,7 +639,7 @@ Fill MIGO 103 And Post
     Safe Input Text    ${hdr_base}/txtGOHEAD-BKTXT     ${hdr_clean}
  
     Send VKey    0
-    Sleep    2s
+    Wait SAP Ready    0.5s
     Dismiss Any Popup
  
     # --- Step 4: Line Items — matched by PO Item Number (EBELP), not array
@@ -688,7 +703,7 @@ Fill MIGO 103 And Post
         # Navigate to correct line
         Safe Input Text    ${det_base}/txtGODYNPRO-DETAIL_ZEILE    ${line_num}
         Click Element   ${det_base}/btnOK_LOCATE
-        Sleep    1s
+        Wait SAP Ready
         Dismiss Any Popup
 
         # --- Sanity check: compares the detail screen's own MATNR against
@@ -729,7 +744,7 @@ Fill MIGO 103 And Post
         # Quantity tab
         Click Element
         ...    ${det_base}/tabsTS_GOITEM/tabpOK_GOITEM_QUANTITIES
-        Sleep    1s
+        Wait SAP Ready
  
         ${qty_base}=    Set Variable
         ...    ${det_base}/tabsTS_GOITEM/tabpOK_GOITEM_QUANTITIES/ssubSUB_TS_GOITEM_QUANTITIES:SAPLMIGO:0315
@@ -741,7 +756,7 @@ Fill MIGO 103 And Post
         Safe Input Text    ${qty_base}/txtGOITEM-LSMNG    ${qty_dn}
  
         Send VKey    0
-        Sleep    1s
+        Wait SAP Ready
         Dismiss Any Popup
  
         # --- Diagnostic read-back: confirm SAP actually kept what we typed
@@ -760,7 +775,7 @@ Fill MIGO 103 And Post
         # Unchanged behavior, noted here for visibility.
         Click Element
         ...    ${det_base}/tabsTS_GOITEM/tabpOK_GOITEM_DESTINAT.
-        Sleep    1s
+        Wait SAP Ready
  
         Set Focus
         ...    ${det_base}/tabsTS_GOITEM/tabpOK_GOITEM_DESTINAT./ssubSUB_TS_GOITEM_DESTINATION:SAPLMIGO:0325/txtGOITEM-SGTXT
@@ -769,7 +784,7 @@ Fill MIGO 103 And Post
         ...    ${rem_clean}
  
         Send VKey    0
-        Sleep    1s
+        Wait SAP Ready
         Dismiss Any Popup
  
         # Item OK — always last
@@ -780,7 +795,7 @@ Fill MIGO 103 And Post
  
         Select Checkbox
         ...    ${det_base}/subSUB_DETAIL_TAKE:SAPLMIGO:0304/chkGODYNPRO-DETAIL_TAKE
-        Sleep    0.5s
+        Wait SAP Ready
 
         IF    ${matnr_mismatch}
             &{result}=    Create Dictionary
@@ -803,6 +818,7 @@ Fill MIGO 103 And Post
     END
     ${item_results_json}=    Evaluate    __import__('json').dumps($item_results)
     Log To Console    RESULT:ITEM_RESULTS:${item_results_json}
+    Log Elapsed    all items filled
 
     # --- Step 5: Post ---
     # FIX: this used to click btnMIGO_OK_GO -- the PO-check/execute button
@@ -810,6 +826,7 @@ Fill MIGO 103 And Post
     # Recording that the real Post button is wnd[0]/tbar[1]/btn[23]. That's
     # why every prior run returned MANUAL_CHECK_REQUIRED with an empty
     # status bar -- nothing was ever actually being saved to SAP.
+   
     Click Element    wnd[0]/tbar[1]/btn[23]
     Sleep    3s
 
@@ -936,16 +953,35 @@ Clean Value
     RETURN         ${cleaned}
  
  
+Wait SAP Ready
+    [Documentation]    Replaces fixed sleeps: pauses ${settle}, then waits only as long
+    ...    as SAP GUI reports it is busy (max about 60 seconds).
+    [Arguments]    ${settle}=${SAP_SETTLE}
+    Sleep    ${settle}
+    FOR    ${i}    IN RANGE    600
+        ${res}=    Run Keyword And Ignore Error    Evaluate    bool($session.Busy)
+        IF    $res[0] == 'PASS' and not $res[1]    RETURN
+        Sleep    0.1s
+    END
+    Fail    SAP GUI is still busy (or not answering) after 60 seconds: ${res}[1]
+
+
+Log Elapsed
+    [Arguments]    ${step}
+    ${sec}=    Evaluate    round(__import__('time').time() - $RUN_STARTED, 1)
+    Log To Console    TIME: ${sec}s -- ${step}
+
+
 Dismiss Any Popup
     ${popup1}=    Run Keyword And Return Status    Element Should Be Present    wnd[1]
     IF    ${popup1}
         Run Keyword And Ignore Error    Click Element    wnd[1]/tbar[0]/btn[0]
-        Sleep    1s
+        Wait SAP Ready
     END
     ${popup2}=    Run Keyword And Return Status    Element Should Be Present    wnd[2]
     IF    ${popup2}
         Run Keyword And Ignore Error    Click Element    wnd[2]/tbar[0]/btn[0]
-        Sleep    1s
+        Wait SAP Ready
     END
 
 
@@ -1040,4 +1076,6 @@ Capture And Dismiss Popup Message
 
 
 Close SAP Session
+    Log Elapsed    closing SAP
     Coordinated Close SAP Session    ${session}
+    Log Elapsed    run finished
