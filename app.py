@@ -92,6 +92,7 @@ from database.admin_operations import (
 )
 from services.extract import process_document
 from services.rf_queue_worker import start_worker
+from services.restart_control import restart_bp
 from services.dms_upload_runner import start_dms_hourly_scheduler
 from services.zgrn_cleanup import start_zgrn_cleanup
 from services.mail_service import send_approval_notification
@@ -151,6 +152,9 @@ with app.app_context():
         logger.critical(f"DB pool failed: {e}")
 
 _rf_worker = start_worker()  # noqa: F841
+
+# Admin restart endpoint (called by the Supreme Ecosystem Dashboard).
+app.register_blueprint(restart_bp)
 
 # ADDED (2026-09-03): DMS upload now runs on its own hourly in-process
 # cadence instead of Windows Task Scheduler -- see

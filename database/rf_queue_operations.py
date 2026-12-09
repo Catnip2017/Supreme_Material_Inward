@@ -207,6 +207,30 @@ def get_job_status(job_id: int) -> Optional[dict]:
         return None
 
 
+def queue_counts() -> dict:
+    """
+    Running / pending job counts, used by the admin restart check
+    (services/restart_control.py). Both values are -1 when the counts could
+    not be read, so a caller never mistakes "database error" for "nothing
+    is running".
+    """
+    sql = """
+        SELECT status, COUNT(*) AS n FROM rf_queue
+        WHERE status IN ('running', 'pending') GROUP BY status
+    """
+    counts = {"running": 0, "pending": 0}
+    try:
+        with get_connection() as conn:
+            with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+                cur.execute(sql)
+                for row in cur.fetchall():
+                    counts[row["status"]] = int(row["n"])
+    except Exception as e:
+        logger.error(f"Failed to count RF queue jobs: {e}")
+        return {"running": -1, "pending": -1}
+    return counts
+
+
 def reset_stuck_running_jobs(minutes: int = 15) -> int:
     """
     Reset jobs that have been stuck in 'running' state too long.

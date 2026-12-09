@@ -89,6 +89,10 @@ from config.config import config  # noqa: E402  (path insert must come first)
 # watchdog.py itself was actually running from.
 LOG_DIR    = os.path.join(config.APP_ROOT, "logs")
 STATE_FILE = os.path.join(LOG_DIR, "watchdog_state.json")
+# Written by services/restart_control.py when an admin restarts the app from the
+# Ecosystem dashboard, so this script does not mistake that restart for a hang.
+ADMIN_RESTART_FLAG = os.path.join(LOG_DIR, "admin_restart.flag")
+ADMIN_RESTART_GRACE_SECS = 120
 NGINX_DIR  = os.getenv("NGINX_DIR", r"C:\Program Files\nginx\nginx-1.28.3")
 
 DB_TIMEOUT_SECONDS     = 5
@@ -311,6 +315,13 @@ def _port_is_listening(port: int) -> bool:
     return _find_pid_on_port(port) is not None
 
 
+def _admin_restart_in_progress() -> bool:
+    try:
+        return (time.time() - os.path.getmtime(ADMIN_RESTART_FLAG)) < ADMIN_RESTART_GRACE_SECS
+    except OSError:
+        return False
+
+
 def _restart_app() -> None:
     state = _load_state()
     if _seconds_since(state, "last_restart_attempt") < RESTART_COOLDOWN_SECS:
@@ -423,6 +434,9 @@ def main() -> None:
     app_ok = _check_app_health()
     if app_ok:
         _log("OK — DB reachable, NAS reachable, app healthy.")
+    elif _admin_restart_in_progress():
+        _log("App not answering, but an admin-requested restart started less than "
+             f"{ADMIN_RESTART_GRACE_SECS}s ago — giving it time to come back, not restarting.")
     else:
         _log("App health check FAILED while DB/NAS are both fine — treating as a "
              "hung or crashed app process.")
