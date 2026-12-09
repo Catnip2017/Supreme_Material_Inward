@@ -272,7 +272,9 @@ class Config:
     # _cap_for_bucket), which buckets by the ACTUAL SAP username each job
     # runs under, not by a single "ldap" catch-all.
     MAX_CONCURRENT_SPL_RPA: int = int(os.getenv("MAX_CONCURRENT_SPL_RPA", 6))
-    MAX_CONCURRENT_PER_LDAP_USER: int = int(os.getenv("MAX_CONCURRENT_PER_LDAP_USER", 4))
+    # RAISED 4 -> 6 (2026-12-09): 6 is the most SAP windows one login can have
+    # open at once, so a single person can now use the full pool too.
+    MAX_CONCURRENT_PER_LDAP_USER: int = int(os.getenv("MAX_CONCURRENT_PER_LDAP_USER", 6))
 
     # Generous, non-binding safety valve only -- see
     # database/rf_queue_operations.py's claim_next_pending_job() docstring.
@@ -283,7 +285,15 @@ class Config:
     # the bot machine could ever really run at once). Set comfortably above
     # any realistic combination of the pools above -- should never actually
     # bind during normal operation, however busy.
-    MAX_CONCURRENT_TOTAL_SAFETY_CEILING: int = int(os.getenv("MAX_CONCURRENT_TOTAL_SAFETY_CEILING", 30))
+    # RAISED 30 -> 36 (2026-12-09): 6 SAP logins x 6 windows each = 36, the most
+    # one server with one saplogon.exe can hold.
+    MAX_CONCURRENT_TOTAL_SAFETY_CEILING: int = int(os.getenv("MAX_CONCURRENT_TOTAL_SAFETY_CEILING", 36))
+
+    # --- Admin restart (Supreme Ecosystem -> Settings -> System Restart) ---
+    # Shared secret the Ecosystem backend sends to /internal/restart. Leave
+    # blank to switch the endpoint off completely. Must be the same value as
+    # MI_RESTART_KEY in the Ecosystem .env.
+    MI_RESTART_KEY: str = os.getenv("MI_RESTART_KEY", "")
 
     # --- Active Directory / LDAP (login) ---
     # Same spl.com domain / server used by the Password Reset app and the
