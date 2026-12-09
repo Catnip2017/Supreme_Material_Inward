@@ -6,6 +6,7 @@ by a browser user. Two routes, both protected by a shared secret:
 
     GET  /internal/restart-status   -> how many bot jobs are running / waiting
     POST /internal/restart          -> restart this app
+    GET  /internal/watsonx-check    -> is WatsonX (the OCR service) working? (services/watsonx_check.py)
 
 HOW THE RESTART WORKS
     This process simply exits with code 75 about 1.5 seconds after replying.
@@ -99,6 +100,17 @@ def restart_status():
         "running": counts["running"],     # -1 = could not be read
         "pending": counts["pending"],
     })
+
+
+@restart_bp.route("/internal/watsonx-check", methods=["GET"])
+def watsonx_check_route():
+    bad = _reject()
+    if bad:
+        return bad
+    from services.watsonx_check import check_watsonx   # imported here so app start-up never depends on it
+    result = check_watsonx()
+    result["success"] = True
+    return jsonify(result)
 
 
 @restart_bp.route("/internal/restart", methods=["POST"])
