@@ -1,18 +1,21 @@
 /**
  * static/js/migo_105_split.js
  *
- * "Split batch" release for MIGO 105: one PO line goes into SAP as several batches, each with its
- * own quantity, storage location, batch number and batch characteristics.
+ * MIGO 105 line table with "Release as" (Normal / Split batch) and "Characteristics" per line.
  *
  * - Does nothing unless the server says the feature is on for this user
  *   (/api/migo_105_split/config). With the switch off, the MIGO 105 page is exactly as before.
- * - Lines left on "Normal" are posted exactly like before. Only when at least one line is switched
- *   to "Split" does the Post button send the document to /api/run_migo_105_split instead of
- *   /api/run_migo_105. Every rule is checked again on the server.
+ * - One table: this script adds two columns to the page's own line table, "Characteristics" (next to
+ *   Storage Location) and "Release as". A line switched to Split opens its parts block directly under its
+ *   row; a Normal line can open its characteristics the same way. Batch and Storage Location of a Normal
+ *   line are still the table's own fields, exactly as before.
+ * - A document with no split line and no characteristic on any line is posted by the normal 105 run
+ *   (/api/run_migo_105). As soon as a line is split or has a characteristic, the Post button sends it to
+ *   /api/run_migo_105_split instead. Every rule is checked again on the server.
  * - Characteristics come from the material master (the nightly ZMM07 load) and are read-only
- *   data: /api/material_master/<material>.
+ *   data: /api/material_master/<material>. A line with nothing selected sends no characteristics.
  * - Admin-only controls (Check only, Show data sent) appear for SuperAdmins; the server re-checks.
- * - The half-filled split form is kept as a per-user draft: /api/draft/migo_105_split/<id>.
+ * - The half-filled form is kept as a per-user draft: /api/draft/migo_105_split/<id>.
  */
 (function () {
   'use strict';
@@ -25,6 +28,7 @@
 
   var MAX_PARTS = 10;
   var BATCH_MAX = 10;
+  var PILL_MAX = 6;               // a characteristic with up to this many allowed values is shown as buttons
 
   function $(id) { return document.getElementById(id); }
   function esc(s) {
@@ -54,10 +58,11 @@
     var i = Math.floor(m / 1000), f = m % 1000;
     return (neg ? '-' : '') + i + (f ? '.' + ('00' + f).slice(-3).replace(/0+$/, '') : '');
   }
+  function clone(o) { return JSON.parse(JSON.stringify(o)); }
 
   var cfg = null;
   var items = [];                 // [{line, item_no, material, short_text, unit, qty, batch}]
-  var lines = {};                 // item_no -> {mode, parts:[...]}
+  var lines = {};                 // item_no -> {mode, parts:[...], cls:{open, chars, extra}, flash}
   var masters = {};               // material -> {state:'loading'|'ok'|'err', data}
   var locations = [];             // [{code, description}]
   var checkOnly = false;
@@ -68,6 +73,7 @@
   var saveTimer = null;
   var lastSaved = null;
   var errorsShown = [];
+  var obs = null;                 // watches the table body for rows the page (re)builds
 
   // ------------------------------------------------------------------ start
   getJson('/api/migo_105_split/config', 1).then(function (c) {
@@ -95,33 +101,40 @@
           '(its line items were saved before PO item numbers were kept).</div>';
         return;
       }
-      items.forEach(function (i) { lines[i.item_no] = { mode: 'normal', parts: [], cls: { on: false, chars: {}, extra: [] } }; });
-      render();
+      items.forEach(function (i) { lines[i.item_no] = newLine(); });
+      // the table's own box stops scrolling at 340 px so the blocks under the rows are never cramped
+      var tb0 = $('migo105ItemsBody');
+      var tbl = tb0 && tb0.closest ? tb0.closest('table') : null;
+      if (tbl && tbl.parentNode && tbl.parentNode.style) tbl.parentNode.style.maxHeight = 'none';
+      renderAll();
+      watchMainTable();
+      preloadMasters();
       getJson('/api/storage_locations', 1).then(function (r) {
         locations = (r && r.data) || [];
       }).catch(function () { locations = []; });
       restoreDraft();
-      watchMainTable();
       wrapSubmit();
     }).catch(function () { /* feature stays off */ });
   }
 
   // --------------------------------------------------------------- the model
+  function newLine() { return { mode: 'normal', parts: [], cls: { open: false, chars: {}, extra: [] }, flash: '' }; }
   function newPart() {
     var loc = $('storageLocation105');
-    return { qty: '', location: loc ? loc.value : '', batch: '', chars: {}, extra: [] };
+    return { qty: '', location: loc ? loc.value : '', batch: '', chars: {}, extra: [], open: false };
   }
   function anySplit() {
     return items.some(function (i) { return lines[i.item_no] && lines[i.item_no].mode === 'split'; });
   }
-  // A Normal line can also get a classification (characteristics) without any split. It is sent as "chars" on
+  // A Normal line with any characteristic selected is classified without any split. It is sent as "chars" on
   // the normal line; the server hands the robot ONE row for the item and the robot classifies it.
+  function hasCls(ln) { return ln.mode !== 'split' && collectChars(ln.cls).length > 0; }
   function anyClassified() {
-    return items.some(function (i) { var l = lines[i.item_no]; return l && l.mode !== 'split' && l.cls && l.cls.on; });
+    return items.some(function (i) { var l = lines[i.item_no]; return l && hasCls(l); });
   }
-  // the split route (and this panel's rules) is used when a line is split OR classified; otherwise the normal 105 runs
+  // the split route (and these rules) is used when a line is split OR classified; otherwise the normal 105 runs
   function usesPanel() { return anySplit() || anyClassified(); }
-  // data-p is a part number, or "c" for the classification of a Normal line
+  // data-p is a part number, or "c" for the characteristics of a Normal line
   function partOf(ln, pAttr) {
     return String(pAttr) === 'c' ? ln.cls : ln.parts[parseInt(pAttr, 10)];
   }
@@ -138,28 +151,63 @@
     });
     return chars;
   }
-  function toggleCls(no) {
-    var ln = lines[no]; if (!ln || ln.mode === 'split') return;
-    ln.cls.on = !ln.cls.on;
-    if (ln.cls.on) loadMaster(itemByNo(no).material);
-    changed(true);
-  }
   function itemByNo(no) {
     for (var i = 0; i < items.length; i++) if (items[i].item_no === no) return items[i];
     return null;
   }
+
+  // ------------------------------------------------------- the material master
+  var masterQueue = [];
+  var masterBusy = 0;
   function loadMaster(material) {
     if (!material || masters[material]) return;
     masters[material] = { state: 'loading' };
-    getJson('/api/material_master/' + encodeURIComponent(material), 1).then(function (r) {
-      masters[material] = { state: 'ok', data: (r && r.master) || { found: false, chars: [] },
-                            status: (r && r.status) || {} };
-      render();
-    }).catch(function () {
-      masters[material] = { state: 'err' };
-      render();
+    masterQueue.push(material);
+    pumpMasters();
+  }
+  // at most 3 requests at a time, so a long document does not flood the server
+  function pumpMasters() {
+    while (masterBusy < 3 && masterQueue.length) {
+      (function (material) {
+        masterBusy++;
+        getJson('/api/material_master/' + encodeURIComponent(material), 1).then(function (r) {
+          masters[material] = { state: 'ok', data: (r && r.master) || { found: false, chars: [] },
+                                status: (r && r.status) || {} };
+        }).catch(function () {
+          masters[material] = { state: 'err' };
+        }).then(function () {
+          masterBusy--;
+          renderMaterial(material);
+          pumpMasters();
+        });
+      })(masterQueue.shift());
+    }
+  }
+  function preloadMasters() {
+    items.forEach(function (i) { loadMaster(i.material); });
+  }
+  function charsOf(material) {
+    var m = masters[material];
+    return (m && m.state === 'ok' && m.data && m.data.chars) || [];
+  }
+  function isBatchNumberChar(c) {
+    return /^PP0002$/i.test(String(c.code || '').trim()) ||
+      String(c.description || '').trim().replace(/\s+/g, ' ').toLowerCase() === 'batch number';
+  }
+  // the characteristics a person can choose; SAP fills the others itself
+  function selectable(material) {
+    return charsOf(material).filter(function (c) {
+      if (c.is_ps && !(c.values && c.values.length)) return false;
+      return !isBatchNumberChar(c);
     });
   }
+  function renderMaterial(material) {
+    quiet(function () {
+      items.forEach(function (it) { if (it.material === material) renderLine(it); });
+    });
+  }
+
+  // -------------------------------------------------------- modes and parts
   function setMode(no, mode) {
     var ln = lines[no]; if (!ln) return;
     ln.mode = mode;
@@ -167,11 +215,16 @@
       while (ln.parts.length < 2) ln.parts.push(newPart());
       loadMaster(itemByNo(no).material);
     }
-    changed(true);
+    changed(true, no);
   }
-  // A Normal line in a split document is set in the line table above, exactly like a normal MIGO 105:
-  // its Batch and its Storage Location are filled in THERE. Nothing is typed twice. Only the lines
-  // switched to Split are edited in the panel below (per part).
+  function toggleChars(no) {
+    var ln = lines[no]; if (!ln || ln.mode === 'split') return;
+    ln.cls.open = !ln.cls.open;
+    loadMaster(itemByNo(no).material);
+    changed(true, no);
+  }
+
+  // ------------------------------------- the page's own line table: what is in it
   function lineRow(i) {
     return document.querySelector('#migo105ItemsBody tr[data-line="' + i.line + '"]');
   }
@@ -185,11 +238,6 @@
     var top = $('storageLocation105');
     return top ? String(top.value || '').trim().toUpperCase() : '';
   }
-  function tableBatch(i) {
-    var row = lineRow(i);
-    var inp = row ? row.querySelector('.batch-input') : null;
-    return inp ? String(inp.value || '').trim() : '';
-  }
   // The location a Normal line really gets: its own choice in the table, else the document location at the top.
   function normalLoc(i) { return tableSloc(i) || topSloc(); }
   // While a line is split, the table's Storage Location for THAT line is switched off (its parts have their own
@@ -201,67 +249,89 @@
       var lineNo = tr ? parseInt(tr.getAttribute('data-line'), 10) : NaN;
       var isSplit = items.some(function (i) { return i.line === lineNo && lines[i.item_no] && lines[i.item_no].mode === 'split'; });
       if (isSplit) {
-        if (!sel.disabled) { sel.disabled = true; sel.setAttribute('data-msp-off', '1'); sel.title = 'Chosen per part in the split panel below'; }
+        if (!sel.disabled) { sel.disabled = true; sel.setAttribute('data-msp-off', '1'); sel.title = 'Chosen per part, in the block under this line'; }
       } else if (sel.getAttribute('data-msp-off')) {
         sel.disabled = false; sel.removeAttribute('data-msp-off'); sel.title = '';
       }
     });
   }
-  // The read-only "→ Batch … · Location …" line under each Normal line of a split document; it follows the table above.
-  function refreshNormalSummaries() {
-    var els = mount.querySelectorAll('[data-nsum-no]');
-    Array.prototype.forEach.call(els, function (el) {
-      var it = itemByNo(el.getAttribute('data-nsum-no'));
-      if (!it) return;
-      var b = tableBatch(it), loc = normalLoc(it);
-      el.textContent = '→ Batch: ' + (b || 'auto (SAP)') + '  ·  Location: ' + (loc || 'none chosen yet');
-    });
+  function syncMainRows() {
+    var rows = document.querySelectorAll('#migo105ItemsBody tr[data-line]');
+    for (var r = 0; r < rows.length; r++) {
+      var lineNo = parseInt(rows[r].getAttribute('data-line'), 10);
+      var inp = rows[r].querySelector('.batch-input');
+      if (!inp) continue;
+      var isSplit = items.some(function (i) { return i.line === lineNo && lines[i.item_no] && lines[i.item_no].mode === 'split'; });
+      if (isSplit) {
+        if (!inp.hasAttribute('data-msp-off')) { inp.setAttribute('data-msp-off', inp.placeholder || ''); }
+        inp.disabled = true; inp.placeholder = '(per part, below)';
+      } else if (inp.hasAttribute('data-msp-off')) {
+        inp.disabled = false; inp.placeholder = inp.getAttribute('data-msp-off'); inp.removeAttribute('data-msp-off');
+      }
+    }
   }
 
-  // ------------------------------------------------------------------ render
+  // ------------------------------------------------------------------ styles
   function injectCss() {
     if ($('mspCss')) return;
     var st = document.createElement('style');
     st.id = 'mspCss';
     st.textContent = [
-      '.msp-card{margin-top:16px;border:2px solid #7c3aed;border-radius:8px;overflow:hidden;background:#fff}',
+      '.msp-card{margin-top:16px;border:1px solid #ddd6fe;border-radius:8px;overflow:hidden;background:#fff}',
       '.msp-head{background:#f3ecff;color:#5b21b6;padding:9px 16px;font-weight:700;font-size:13px;display:flex;gap:12px;align-items:center;flex-wrap:wrap}',
       '.msp-muted{padding:12px 16px;color:#6b7280;font-size:12.5px;margin-top:16px;border:1px dashed #c4b5fd;border-radius:8px}',
-      '.msp-line{padding:10px 16px;border-top:1px solid #ede9fe}',
-      '.msp-line-top{display:flex;gap:10px;align-items:center;flex-wrap:wrap;font-size:12.5px}',
-      '.msp-item{font-weight:700;color:#5b21b6}',
-      '.msp-target{color:#374151}',
-      '.msp-toggle{margin-left:auto;display:flex;gap:0}',
-      '.msp-toggle button{border:1px solid #c4b5fd;background:#fff;color:#5b21b6;padding:4px 12px;font-size:12px;cursor:pointer}',
+      '.matched-105-table td.msp-ctd,.matched-105-table td.msp-mtd{white-space:nowrap}',
+      '.matched-105-table td.msp-ctd{min-width:130px}',
+      '.msp-per{font-size:12px;color:#5b21b6;font-style:italic}',
+      '.msp-cbtn{background:#fff;border:1.5px solid #c4b5fd;color:#5b21b6;border-radius:6px;padding:4px 10px;font-size:12px;cursor:pointer;min-height:30px;text-align:left;width:100%;box-sizing:border-box}',
+      '.msp-cbtn:hover{background:#f3ecff}',
+      '.msp-cbtn.set{background:#ede9fe;font-weight:600}',
+      '.msp-cbtn.none{color:#6b7280;border-color:#e5e7eb}',
+      '.msp-toggle{display:flex;gap:0}',
+      '.msp-toggle button{border:1px solid #c4b5fd;background:#fff;color:#5b21b6;padding:4px 12px;font-size:12px;cursor:pointer;min-height:30px}',
       '.msp-toggle button:first-child{border-radius:6px 0 0 6px}.msp-toggle button:last-child{border-radius:0 6px 6px 0;border-left:0}',
       '.msp-toggle button.on{background:#7c3aed;color:#fff;border-color:#7c3aed}',
-      '.msp-parts{margin-top:10px}',
-      '.msp-part{border:1px solid #ddd6fe;border-radius:8px;padding:10px 12px;margin-bottom:10px;background:#faf8ff}',
+      'tr.msp-xtr>td{padding:0 !important;background:#fff;border-bottom:1px solid #eee;white-space:normal !important}',
+      '.msp-split{margin:6px 14px 14px 46px;border:2px solid #7c3aed;border-radius:8px;background:#faf8ff;overflow:visible}',
+      '.msp-split-head{background:#f3ecff;padding:9px 14px;display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;border-radius:6px 6px 0 0;font-size:12.5px;color:#374151}',
+      '.msp-item{font-weight:700;color:#4c1d95;font-size:13px}',
+      '.msp-cpanel{margin:6px 14px 12px 46px;border:1.5px solid #ddd6fe;border-radius:8px;background:#faf8ff;padding:10px 14px}',
+      '.msp-cpanel-head{display:flex;flex-wrap:wrap;gap:4px 14px;align-items:baseline;font-size:12.5px;color:#374151;margin-bottom:6px}',
+      '.msp-parts{padding:12px 14px}',
+      '.msp-part{border:1px solid #ddd6fe;border-radius:8px;padding:10px 12px;margin-bottom:10px;background:#fff}',
       '.msp-part-row{display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end}',
       '.msp-f{display:flex;flex-direction:column;font-size:11px;color:#6b7280;gap:2px}',
       '.msp-f input,.msp-f select{padding:5px 8px;font-size:12.5px;border:1.5px solid #ddd6fe;border-radius:5px;background:#fff;color:#1f2937}',
       '.msp-f input:focus,.msp-f select:focus{outline:none;border-color:#7c3aed}',
       '.msp-w-qty{width:110px}.msp-w-loc{width:130px}.msp-w-batch{width:130px}',
-      '.msp-pnum{font-weight:700;color:#5b21b6;font-size:12px;align-self:center;min-width:48px}',
+      '.msp-pnum{font-weight:700;color:#4c1d95;font-size:12.5px;align-self:center;min-width:48px}',
       '.msp-x{border:0;background:transparent;color:#b91c1c;cursor:pointer;font-size:12px;padding:4px 6px}',
+      '.msp-link{border:0;background:transparent;color:#5b21b6;cursor:pointer;font-size:12px;padding:4px 6px;text-decoration:underline}',
       '.msp-chars{margin-top:8px;display:flex;gap:10px;flex-wrap:wrap}',
       '.msp-chars .msp-f{min-width:210px}',
       '.msp-chars .msp-f input,.msp-chars .msp-f select{max-width:260px}',
+      '.msp-chrow{display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center;margin-top:8px}',
+      '.msp-chl{width:240px;font-size:12.5px;color:#374151}',
+      '.msp-pills{display:flex;flex-wrap:wrap;gap:6px}',
+      '.msp-pill{background:#fff;border:1.5px solid #ddd6fe;color:#374151;border-radius:99px;padding:4px 12px;font-size:12.5px;cursor:pointer;min-height:30px}',
+      '.msp-pill:hover{background:#f3ecff}',
+      '.msp-pill.on{background:#7c3aed;color:#fff;border-color:#7c3aed}',
       '.msp-note{font-size:11.5px;color:#6b7280;margin-top:6px}',
       '.msp-code{display:inline-block;background:#ede9fe;color:#5b21b6;border-radius:4px;padding:0 6px;font-size:11px;font-weight:700;margin-right:4px}',
-      '.msp-nline{margin-top:8px}',
       '.msp-warn{color:#92400e}',
-      '.msp-sum{font-size:12px;margin:2px 0 8px;font-weight:600}',
-      '.msp-sum.ok{color:#047857}.msp-sum.bad{color:#b91c1c}',
-      '.msp-add{border:1px dashed #a78bfa;background:#fff;color:#5b21b6;border-radius:6px;padding:4px 10px;font-size:12px;cursor:pointer;margin-right:8px}',
+      '.msp-flash{font-size:12.5px;color:#14532d;font-weight:600}',
+      '.msp-sum{font-size:12px;font-weight:600;padding:3px 10px;border-radius:99px;margin-left:auto;white-space:nowrap}',
+      '.msp-sum.ok{background:#dcfce7;color:#14532d}.msp-sum.bad{background:#fee2e2;color:#7f1d1d}',
+      '.msp-add{border:1px dashed #a78bfa;background:#fff;color:#5b21b6;border-radius:6px;padding:4px 10px;font-size:12px;cursor:pointer;margin-right:8px;min-height:30px}',
       '.msp-errors{margin:10px 16px;padding:10px 14px;background:#fff5f5;border:1px solid #e17055;color:#b91c1c;border-radius:8px;font-size:12.5px}',
       '.msp-errors ul{margin:4px 0 0 18px;padding:0}',
       '.msp-admin{padding:10px 16px;border-top:1px solid #ede9fe;background:#fafafa;font-size:12.5px}',
       '.msp-admin label{font-weight:600;color:#7a1f1f}',
       '.msp-admin pre{max-height:260px;overflow:auto;background:#111827;color:#d1fae5;padding:10px;border-radius:6px;font-size:11.5px;margin:8px 0 0}',
       '.msp-dd{position:relative}',
-      '.msp-dd-list{display:none;position:absolute;top:100%;left:0;z-index:60;min-width:240px;max-height:220px;overflow-y:auto;background:#fff;border:1px solid #dfe3e8;border-radius:6px;box-shadow:0 4px 14px rgba(0,0,0,.15)}',
+      '.msp-dd-list{display:none;position:absolute;top:100%;left:0;z-index:60;min-width:240px;max-height:220px;overflow-y:auto;background:#fff;border:1px solid #dfe3e8;border-radius:6px;box-shadow:0 4px 14px rgba(0,0,0,.12)}',
       '.msp-dd-list.show{display:block}',
+      '.msp-dd-list.up{top:auto;bottom:100%}',
       '.msp-dd-item{padding:6px 10px;cursor:pointer;font-size:12.5px;border-bottom:1px solid #f5f5f5;color:#1f2937}',
       '.msp-dd-item:hover{background:#f3ecff}',
       '.msp-dd-item b{color:#5b21b6;margin-right:6px}'
@@ -269,6 +339,7 @@
     document.head.appendChild(st);
   }
 
+  // --------------------------------------------------------- html of the pieces
   function masterNote(m) {
     if (!m || m.state === 'loading') return '<div class="msp-note">Loading characteristics…</div>';
     if (m.state === 'err') return '<div class="msp-note msp-warn">Could not load the material master. You can still add characteristics by hand below.</div>';
@@ -281,44 +352,57 @@
     }
     if (!m.data || !m.data.found) {
       out += '<div class="msp-note msp-warn">This material is not in the material master. Add characteristics by hand below if SAP asks for them.</div>';
+    } else if (!(m.data.chars && m.data.chars.length)) {
+      out += '<div class="msp-note">This material has no characteristics in the material master.</div>';
     }
     return out;
   }
 
-  function isBatchNumberChar(c) {
-    return /^PP0002$/i.test(String(c.code || '').trim()) ||
-      String(c.description || '').trim().replace(/\s+/g, ' ').toLowerCase() === 'batch number';
+  // one characteristic: buttons when it has a few allowed values, a list when it has many, a text box when it has none
+  function charControl(no, pi, c, part) {
+    var cur = part.chars[c.code] ? part.chars[c.code].value : '';
+    var label = '<span class="msp-code">' + esc(c.code) + '</span>' + esc(c.description || '');
+    var vals = c.values || [];
+    var at = ' data-no="' + esc(no) + '" data-p="' + pi + '" data-code="' + esc(c.code) + '"';
+    var known = false;
+    if (vals.length && vals.length <= PILL_MAX) {
+      var pills = vals.map(function (v) {
+        var on = String(v.value) === String(cur);
+        if (on) known = true;
+        return '<button type="button" class="msp-pill' + (on ? ' on' : '') + '" data-act="pick"' + at + ' data-val="' + esc(v.value) +
+          '" aria-pressed="' + (on ? 'true' : 'false') + '">' + esc(v.value) + (v.text ? ' — ' + esc(v.text) : '') + '</button>';
+      }).join('');
+      if (cur && !known) {
+        pills += '<button type="button" class="msp-pill on" data-act="pick"' + at + ' data-val="' + esc(cur) + '" aria-pressed="true">' + esc(cur) + '</button>';
+      }
+      return '<div class="msp-chrow"><div class="msp-chl">' + label + '</div><div class="msp-pills">' + pills + '</div></div>';
+    }
+    if (vals.length) {
+      var opts = '<option value="">— not set —</option>' + vals.map(function (v) {
+        var sel = String(v.value) === String(cur);
+        if (sel) known = true;
+        return '<option value="' + esc(v.value) + '"' + (sel ? ' selected' : '') + '>' +
+          esc(v.value) + (v.text ? ' — ' + esc(v.text) : '') + '</option>';
+      }).join('');
+      if (cur && !known) opts += '<option value="' + esc(cur) + '" selected>' + esc(cur) + '</option>';
+      return '<div class="msp-chars"><label class="msp-f">' + label +
+        '<select data-act="char"' + at + '>' + opts + '</select></label></div>';
+    }
+    return '<div class="msp-chars"><label class="msp-f">' + label + ' <span style="color:#9ca3af">(type the value)</span>' +
+      '<input type="text" maxlength="30" value="' + esc(cur) + '" data-act="char"' + at + '></label></div>';
   }
 
-  function charsHtml(no, pi, part, m) {
+  function charsHtml(no, pi, part, m, material) {
     var h = '';
-    var chars = (m && m.state === 'ok' && m.data && m.data.chars) || [];
+    var all = (m && m.state === 'ok' && m.data && m.data.chars) || [];
     var ps = [];
-    chars.forEach(function (c) {
+    all.forEach(function (c) {
       // PS characteristics SAP fills itself (dates, times: no value list) are read-only;
       // a PS characteristic WITH a value list is chosen by the user like any other
       if (c.is_ps && !(c.values && c.values.length)) { ps.push(c.description || c.code); return; }
       // "Batch Number" (PP0002) is filled by SAP from the part's batch: never entered here
-      if (isBatchNumberChar(c)) { ps.push((c.description || c.code) + ' (from the batch above)'); return; }
-      var cur = part.chars[c.code] ? part.chars[c.code].value : '';
-      var label = '<span class="msp-code">' + esc(c.code) + '</span> ' + esc(c.description || '');
-      var vals = c.values || [];
-      if (vals.length) {
-        var known = false;
-        var opts = '<option value="">— not set —</option>' + vals.map(function (v) {
-          var sel = String(v.value) === String(cur);
-          if (sel) known = true;
-          return '<option value="' + esc(v.value) + '"' + (sel ? ' selected' : '') + '>' +
-            esc(v.value) + (v.text ? ' — ' + esc(v.text) : '') + '</option>';
-        }).join('');
-        if (cur && !known) opts += '<option value="' + esc(cur) + '" selected>' + esc(cur) + '</option>';
-        h += '<label class="msp-f">' + label +
-          '<select data-act="char" data-no="' + esc(no) + '" data-p="' + pi + '" data-code="' + esc(c.code) + '">' + opts + '</select></label>';
-      } else {
-        h += '<label class="msp-f">' + label + ' <span style="color:#9ca3af">(type the value)</span>' +
-          '<input type="text" maxlength="30" value="' + esc(cur) + '" data-act="char" data-no="' + esc(no) +
-          '" data-p="' + pi + '" data-code="' + esc(c.code) + '"></label>';
-      }
+      if (isBatchNumberChar(c)) { ps.push((c.description || c.code) + ' (from the batch)'); return; }
+      h += charControl(no, pi, c, part);
     });
     var extra = part.extra.map(function (x, xi) {
       return '<div class="msp-chars"><label class="msp-f">Characteristic name (as SAP shows it, without the code)' +
@@ -327,8 +411,7 @@
         '" data-p="' + pi + '" data-x="' + xi + '"></label>' +
         '<button type="button" class="msp-x" data-act="xdel" data-no="' + esc(no) + '" data-p="' + pi + '" data-x="' + xi + '">remove</button></div>';
     }).join('');
-    var out = '';
-    if (h) out += '<div class="msp-chars">' + h + '</div>';
+    var out = h;
     if (ps.length) out += '<div class="msp-note">Filled by SAP, not entered here: ' + esc(ps.join(', ')) + '</div>';
     out += extra;
     out += '<div class="msp-note"><button type="button" class="msp-add" data-act="xadd" data-no="' + esc(no) + '" data-p="' + pi +
@@ -343,171 +426,345 @@
       var m = milli(p.qty);
       if (m === null || m <= 0) { if (String(p.qty).trim() !== '') bad = true; } else sum += m;
     });
-    if (target === null) return '<div class="msp-sum">Parts total: ' + esc(fmtMilli(sum)) + ' ' + esc(it.unit) + ' (line quantity unknown)</div>';
+    if (target === null) return '<span class="msp-sum bad">Parts total: ' + esc(fmtMilli(sum)) + ' ' + esc(it.unit) + ' (line quantity unknown)</span>';
     var rem = target - sum;
     var cls = (rem === 0 && !bad) ? 'ok' : 'bad';
     var txt = 'Parts total ' + fmtMilli(sum) + ' of ' + fmtMilli(target) + ' ' + it.unit + ' — ' +
       (rem === 0 ? 'matches' : (rem > 0 ? fmtMilli(rem) + ' still to place' : fmtMilli(-rem) + ' too much'));
-    return '<div class="msp-sum ' + cls + '">' + esc(txt) + '</div>';
+    return '<span class="msp-sum ' + cls + '">' + esc(txt) + '</span>';
   }
 
   function partHtml(it, ln, pi, m) {
     var p = ln.parts[pi];
     var no = it.item_no;
-    return '<div class="msp-part"><div class="msp-part-row">' +
+    var nSet = collectChars(p).length;
+    var at = ' data-no="' + esc(no) + '" data-p="' + pi + '"';
+    var h = '<div class="msp-part"><div class="msp-part-row">' +
       '<span class="msp-pnum">Part ' + (pi + 1) + '</span>' +
-      '<label class="msp-f">Quantity<input type="text" inputmode="decimal" class="msp-w-qty" value="' + esc(p.qty) +
-        '" data-act="qty" data-no="' + esc(no) + '" data-p="' + pi + '"></label>' +
+      '<label class="msp-f">Quantity<input type="text" class="msp-w-qty" inputmode="decimal" value="' + esc(p.qty) + '" data-act="qty"' + at + '></label>' +
       '<label class="msp-f msp-dd">Storage location<input type="text" class="msp-w-loc" autocomplete="off" value="' + esc(p.location) +
-        '" data-act="loc" data-no="' + esc(no) + '" data-p="' + pi + '"><div class="msp-dd-list"></div></label>' +
-      '<label class="msp-f">Batch<input type="text" class="msp-w-batch" maxlength="' + BATCH_MAX + '" value="' + esc(p.batch) +
-        '" data-act="batch" data-no="' + esc(no) + '" data-p="' + pi + '"></label>' +
-      (ln.parts.length > 2 ? '<button type="button" class="msp-x" data-act="del" data-no="' + esc(no) + '" data-p="' + pi + '">remove part</button>' : '') +
-      '</div>' + charsHtml(no, pi, p, m) + '</div>';
-  }
-
-  function lineHtml(it) {
-    var ln = lines[it.item_no];
-    var split = ln.mode === 'split';
-    var h = '<div class="msp-line"><div class="msp-line-top">' +
-      '<span class="msp-item">Item ' + esc(it.item_no) + '</span>' +
-      '<span>' + esc(it.material.replace(/^0+/, '')) + '</span>' +
-      '<span class="msp-target">' + esc(it.short_text) + '</span>' +
-      '<span class="msp-target">Line qty <b>' + esc(it.qty) + '</b> ' + esc(it.unit) + '</span>' +
-      '<span class="msp-toggle">' +
-      '<button type="button" data-act="mode" data-no="' + esc(it.item_no) + '" data-mode="normal" class="' + (split ? '' : 'on') + '">Normal</button>' +
-      '<button type="button" data-act="mode" data-no="' + esc(it.item_no) + '" data-mode="split" class="' + (split ? 'on' : '') + '">Split batch</button>' +
-      '</span></div>';
-    if (!split && usesPanel()) {
-      h += '<div class="msp-nline"><span style="color:#6b7280;font-size:12.5px">Normal line — Batch and Storage Location are set in the table above.</span> ' +
-        '<b class="msp-nsum" style="font-size:12.5px" data-nsum-no="' + esc(it.item_no) + '"></b></div>';
-    }
-    if (!split) {
-      h += '<div class="msp-cls" style="padding:6px 16px 2px"><label style="font-size:13px;cursor:pointer"><input type="checkbox" data-act="cls" data-no="' + esc(it.item_no) + '"' +
-        (ln.cls.on ? ' checked' : '') + '> Add classification (characteristics) to this line</label></div>';
-      if (ln.cls.on) {
-        h += '<div class="msp-parts">' + masterNote(masters[it.material]) + charsHtml(it.item_no, 'c', ln.cls, masters[it.material]) + '</div>';
-      }
-    }
-    if (split) {
-      var m = masters[it.material];
-      h += '<div class="msp-parts">' + sumInfo(it, ln) + masterNote(m);
-      ln.parts.forEach(function (p, pi) { h += partHtml(it, ln, pi, m); });
-      if (ln.parts.length < MAX_PARTS) {
-        h += '<button type="button" class="msp-add" data-act="add" data-no="' + esc(it.item_no) + '">＋ Add a part</button>';
-      }
-      h += '</div>';
+        '" data-act="loc"' + at + '><div class="msp-dd-list"></div></label>' +
+      '<label class="msp-f">Batch<input type="text" class="msp-w-batch" maxlength="' + BATCH_MAX + '" value="' + esc(p.batch) + '" data-act="batch"' + at + '></label>' +
+      '<button type="button" class="msp-link" data-act="ptoggle"' + at + ' aria-expanded="' + (p.open ? 'true' : 'false') + '">Characteristics' +
+        (nSet ? ' (' + nSet + ' set)' : '') + (p.open ? ' ▴' : ' ▾') + '</button>' +
+      (ln.parts.length > 2 ? '<button type="button" class="msp-x" data-act="del"' + at + '>remove part</button>' : '') +
+      '</div>';
+    if (p.open) {
+      h += '<div style="margin-top:8px;padding-top:8px;border-top:1px dashed #ddd6fe">' +
+        '<div class="msp-note" style="margin-top:0">Batch characteristics — from the material master for ' + esc(it.material.replace(/^0+/, '')) +
+        '. Anything left unset is not sent.</div>' + masterNote(m) + charsHtml(no, pi, p, m, it.material) +
+        (pi > 0 ? '<div style="margin-top:8px"><button type="button" class="msp-add" data-act="copyfirst"' + at + '>Copy from part 1</button></div>' : '') +
+        '</div>';
     }
     return h + '</div>';
   }
 
-  function render() {
-    syncTableLocations();
-    // keep keyboard focus when a re-render happens while someone is typing
-    var ae = document.activeElement, keep = null;
-    if (ae && mount.contains(ae) && ae.getAttribute && ae.getAttribute('data-act')) {
-      keep = { act: ae.getAttribute('data-act'), no: ae.getAttribute('data-no'), p: ae.getAttribute('data-p'),
-               code: ae.getAttribute('data-code'), x: ae.getAttribute('data-x'), pos: ae.selectionStart };
+  function splitHtml(it, ln) {
+    var m = masters[it.material];
+    var h = '<div class="msp-split"><div class="msp-split-head">' +
+      '<span class="msp-item">Item ' + esc(it.item_no) + ' split into batches</span>' +
+      '<span>Line quantity <b>' + esc(it.qty) + '</b> ' + esc(it.unit) + '</span>' + sumInfo(it, ln) +
+      '</div><div class="msp-parts">';
+    ln.parts.forEach(function (p, pi) { h += partHtml(it, ln, pi, m); });
+    if (ln.parts.length < MAX_PARTS) {
+      h += '<button type="button" class="msp-add" data-act="add" data-no="' + esc(it.item_no) + '">＋ Add a part</button>';
     }
-    var h = '<div class="msp-card"><div class="msp-head"><span>✂ Split batch release (optional)</span>' +
-      '<span style="font-weight:400;color:#6b7280;font-size:12px">Leave a line on “Normal” to release it as usual, or tick “Add classification” on it.</span>' +
-      '</div>';
-    if (usesPanel()) {
-      h += '<div class="msp-note" style="padding:6px 16px 0">Split lines are filled in below, part by part. Lines left on “Normal” keep their Batch and ' +
-        'Storage Location in the table above. The Storage Location at the top of the page is only used for a Normal line left on “same as above”.</div>';
+    return h + '</div></div>';
+  }
+
+  // other Normal lines of the same material that have no characteristic yet
+  function applyTargets(it) {
+    return items.filter(function (o) {
+      var l = lines[o.item_no];
+      return o.item_no !== it.item_no && o.material === it.material && l.mode !== 'split' && !collectChars(l.cls).length;
+    });
+  }
+  function charsPanelHtml(it, ln) {
+    var m = masters[it.material];
+    var no = it.item_no;
+    var targets = collectChars(ln.cls).length ? applyTargets(it) : [];
+    return '<div class="msp-cpanel"><div class="msp-cpanel-head">' +
+      '<span class="msp-item">Item ' + esc(no) + ' characteristics</span>' +
+      '<span>From the material master for ' + esc(it.material.replace(/^0+/, '')) + '. Anything left unset is simply not sent.</span></div>' +
+      masterNote(m) + charsHtml(no, 'c', ln.cls, m, it.material) +
+      '<div style="margin-top:10px;display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center">' +
+      (targets.length ? '<button type="button" class="msp-add" data-act="applysame" data-no="' + esc(no) + '">Apply to ' + targets.length +
+        ' other line' + (targets.length === 1 ? '' : 's') + ' with ' + esc(it.material.replace(/^0+/, '')) + '</button>' : '') +
+      (ln.flash ? '<span class="msp-flash">' + esc(ln.flash) + '</span>' : '') + '</div></div>';
+  }
+
+  function modeCellHtml(it, ln) {
+    var split = ln.mode === 'split';
+    var at = ' data-act="mode" data-no="' + esc(it.item_no) + '"';
+    return '<span class="msp-toggle">' +
+      '<button type="button"' + at + ' data-mode="normal" aria-pressed="' + (split ? 'false' : 'true') + '" class="' + (split ? '' : 'on') + '">Normal</button>' +
+      '<button type="button"' + at + ' data-mode="split" aria-pressed="' + (split ? 'true' : 'false') + '" class="' + (split ? 'on' : '') + '">Split</button></span>';
+  }
+  function charCellHtml(it, ln) {
+    if (ln.mode === 'split') return '<span class="msp-per">per part, below</span>';
+    if (!it.material) return '<span class="msp-per" style="color:#6b7280">none in master</span>';
+    var m = masters[it.material];
+    if (!m || m.state === 'loading') return '<span class="msp-per" style="color:#6b7280">loading…</span>';
+    var set = collectChars(ln.cls).length;
+    var n = selectable(it.material).length;
+    var open = !!ln.cls.open;
+    var label, cls = 'msp-cbtn';
+    if (set) { label = set + ' set'; cls += ' set'; }
+    else if (m.state === 'err') { label = 'unavailable'; cls += ' none'; }
+    else if (!n) { label = 'none in master'; cls += ' none'; }
+    else label = 'Select (' + n + ')';
+    return '<button type="button" class="' + cls + '" data-act="cbtn" data-no="' + esc(it.item_no) +
+      '" aria-expanded="' + (open ? 'true' : 'false') + '">' + esc(label) + (open ? ' ▴' : ' ▾') + '</button>';
+  }
+
+  // ------------------------------------------------- putting it into the table
+  var COLS = 11;
+  function tbodyEl() { return $('migo105ItemsBody'); }
+  // run a change of the table body without the watcher reacting to our own edits
+  function quiet(fn) {
+    if (obs) obs.disconnect();
+    try { fn(); } finally {
+      var tb = tbodyEl();
+      if (obs && tb) obs.observe(tb, { childList: true, subtree: true });
     }
-    h += items.map(lineHtml).join('');
-    if (errorsShown.length) {
-      h += '<div class="msp-errors"><b>Please fix before posting:</b><ul>' +
-        errorsShown.map(function (e) { return '<li>' + esc(e) + '</li>'; }).join('') + '</ul></div>';
+  }
+  function ensureHeader() {
+    var tb = tbodyEl();
+    var table = tb && tb.closest ? tb.closest('table') : null;
+    var tr = table && table.tHead && table.tHead.rows[0];
+    if (!tr) return;
+    if (!tr.querySelector('th.msp-th')) {
+      ['Characteristics', 'Release as'].forEach(function (t) {
+        var th = document.createElement('th');
+        th.className = 'msp-th';
+        th.textContent = t;
+        tr.appendChild(th);
+      });
     }
-    if (cfg && cfg.is_admin) {
-      h += '<div class="msp-admin"><label><input type="checkbox" id="mspCheckOnly"' + (checkOnly ? ' checked' : '') +
-        '> Check only — fill SAP and report, do not post</label> &nbsp; ' +
-        '<button type="button" class="msp-add" data-act="showdata">' + (showData ? 'Hide' : 'Show') + ' data sent</button>' +
-        '<button type="button" class="msp-add" data-act="showbot">' + (showBot ? 'Hide' : 'Show') + ' robot rows</button>' +
-        (showData ? '<pre id="mspData">' + esc(JSON.stringify(buildSplit(), null, 2)) + '</pre>' : '') +
-        (showBot ? '<pre id="mspBot">' + esc(botData || 'Checking…') + '</pre>' : '') + '</div>';
+    COLS = tr.children.length;
+  }
+  function captureFocus() {
+    var ae = document.activeElement;
+    var tb = tbodyEl();
+    if (!ae || !tb || !tb.contains(ae) || !ae.getAttribute || !ae.getAttribute('data-act')) return null;
+    return { act: ae.getAttribute('data-act'), no: ae.getAttribute('data-no'), p: ae.getAttribute('data-p'),
+             code: ae.getAttribute('data-code'), x: ae.getAttribute('data-x'), val: ae.getAttribute('data-val'),
+             pos: ae.selectionStart };
+  }
+  function restoreFocus(d) {
+    if (!d) return;
+    var tb = tbodyEl();
+    var sel = '[data-act="' + d.act + '"]' + (d.no != null ? '[data-no="' + d.no + '"]' : '') +
+      (d.p != null ? '[data-p="' + d.p + '"]' : '') + (d.code != null ? '[data-code="' + d.code + '"]' : '') +
+      (d.x != null ? '[data-x="' + d.x + '"]' : '') + (d.val != null ? '[data-val="' + d.val + '"]' : '');
+    var el = null;
+    try { el = tb && tb.querySelector(sel); } catch (e) { el = null; }     // an odd value in the selector: skip the refocus
+    if (el) { el.focus(); try { if (d.pos != null) el.setSelectionRange(d.pos, d.pos); } catch (e) { /* not a text box */ } }
+  }
+  // one line: its two cells, and the block under it (parts of a split line, or the characteristics of a normal line)
+  function renderLine(it) {
+    var row = lineRow(it);
+    if (!row || !lines[it.item_no]) return;
+    var ln = lines[it.item_no];
+    var fd = captureFocus();
+    var ctd = row.querySelector('td.msp-ctd');
+    if (!ctd) { ctd = document.createElement('td'); ctd.className = 'msp-ctd'; row.appendChild(ctd); }
+    var mtd = row.querySelector('td.msp-mtd');
+    if (!mtd) { mtd = document.createElement('td'); mtd.className = 'msp-mtd'; row.appendChild(mtd); }
+    ctd.innerHTML = charCellHtml(it, ln);
+    mtd.innerHTML = modeCellHtml(it, ln);
+    var xtr = row.nextElementSibling && row.nextElementSibling.classList.contains('msp-xtr') ? row.nextElementSibling : null;
+    var html = ln.mode === 'split' ? splitHtml(it, ln) : (ln.cls.open ? charsPanelHtml(it, ln) : '');
+    if (!html) {
+      if (xtr) xtr.parentNode.removeChild(xtr);
+    } else {
+      if (!xtr) {
+        xtr = document.createElement('tr');
+        xtr.className = 'msp-xtr';
+        xtr.setAttribute('data-msp-for', it.item_no);
+        xtr.appendChild(document.createElement('td'));
+        row.parentNode.insertBefore(xtr, row.nextSibling);
+      }
+      xtr.firstChild.colSpan = COLS;
+      xtr.firstChild.innerHTML = html;
     }
-    h += '</div>';
-    mount.innerHTML = h;
     syncMainRows();
-    refreshNormalSummaries();
-    if (keep) {
-      var sel = '[data-act="' + keep.act + '"]' + (keep.no != null ? '[data-no="' + keep.no + '"]' : '') +
-        (keep.p != null ? '[data-p="' + keep.p + '"]' : '') + (keep.code != null ? '[data-code="' + keep.code + '"]' : '') +
-        (keep.x != null ? '[data-x="' + keep.x + '"]' : '');
-      var el = mount.querySelector(sel);
-      if (el) { el.focus(); try { if (keep.pos != null) el.setSelectionRange(keep.pos, keep.pos); } catch (e) { /* select */ } }
+    syncTableLocations();
+    restoreFocus(fd);
+  }
+  // only the characteristics cell (a value was picked or typed: nothing else changes)
+  function refreshCell(no) {
+    var it = itemByNo(no); if (!it) return;
+    var row = lineRow(it); var ctd = row && row.querySelector('td.msp-ctd');
+    if (!ctd) return;
+    quiet(function () { ctd.innerHTML = charCellHtml(it, lines[no]); });
+  }
+  function needsDecoration() {
+    return items.some(function (it) {
+      var row = lineRow(it);
+      return row && !row.querySelector('td.msp-ctd');
+    });
+  }
+  function renderAll() {
+    quiet(function () {
+      ensureHeader();
+      // rows such as "Loading line items..." span the whole table
+      var tb = tbodyEl();
+      if (tb) {
+        var ph = tb.querySelectorAll('tr:not([data-line]):not(.msp-xtr) > td[colspan]');
+        Array.prototype.forEach.call(ph, function (td) { td.colSpan = COLS; });
+      }
+      items.forEach(renderLine);
+    });
+    renderFooter();
+  }
+  function changed(rerender, no) {
+    errorsShown = [];
+    if (showBot) loadBotPreview();
+    if (rerender) {
+      if (no) { var it = itemByNo(no); if (it) quiet(function () { renderLine(it); }); }
+      else renderAll();
+      renderFooter();
     }
+    scheduleSave();
+    updateDataPanel();
+  }
+
+  // the part under the table: help line, "please fix" list, admin controls
+  function renderFooter() {
+    var h = '';
+    if (usesPanel() || errorsShown.length || (cfg && cfg.is_admin)) {
+      h += '<div class="msp-card">';
+      if (usesPanel()) {
+        h += '<div class="msp-note" style="padding:8px 16px 0;margin:0">This document goes to SAP as a split / classified release. ' +
+          'Lines left on “Normal” without characteristics are released as usual, with the Batch and Storage Location from the table. ' +
+          'The Storage Location at the top of the page is only used for a Normal line left on “same as above”.</div>';
+      }
+      if (errorsShown.length) {
+        h += '<div class="msp-errors"><b>Please fix before posting:</b><ul>' +
+          errorsShown.map(function (e) { return '<li>' + esc(e) + '</li>'; }).join('') + '</ul></div>';
+      }
+      if (cfg && cfg.is_admin) {
+        h += '<div class="msp-admin"><label><input type="checkbox" id="mspCheckOnly"' + (checkOnly ? ' checked' : '') +
+          '> Check only — fill SAP and report, do not post</label> &nbsp; ' +
+          '<button type="button" class="msp-add" data-act="showdata">' + (showData ? 'Hide' : 'Show') + ' data sent</button>' +
+          '<button type="button" class="msp-add" data-act="showbot">' + (showBot ? 'Hide' : 'Show') + ' robot rows</button>' +
+          (showData ? '<pre id="mspData">' + esc(JSON.stringify(buildSplit(), null, 2)) + '</pre>' : '') +
+          (showBot ? '<pre id="mspBot">' + esc(botData || 'Checking…') + '</pre>' : '') + '</div>';
+      }
+      h += '</div>';
+    }
+    mount.innerHTML = h;
   }
 
   // ------------------------------------------------------------ events
-  mount.addEventListener('click', function (e) {
-    var t = e.target.closest ? e.target.closest('[data-act]') : null;
-    if (!t || !mount.contains(t)) return;
+  // everything inside the table: the Release as buttons, the characteristics cell, the blocks under the rows
+  function tableTarget(e, attr) {
+    var t = e.target && e.target.closest ? e.target.closest('[data-act]') : null;
+    var tb = tbodyEl();
+    return (t && tb && tb.contains(t)) ? t : null;
+  }
+  function onTableClick(e) {
+    var t = tableTarget(e); if (!t) return;
     var act = t.getAttribute('data-act'), no = t.getAttribute('data-no');
     var ln = no ? lines[no] : null, pRaw = t.getAttribute('data-p'), p = parseInt(pRaw, 10);
+    if (!ln) return;
     if (act === 'mode') { setMode(no, t.getAttribute('data-mode')); }
-    else if (act === 'cls') { toggleCls(no); }
-    else if (act === 'add' && ln && ln.parts.length < MAX_PARTS) { ln.parts.push(newPart()); changed(true); }
-    else if (act === 'del' && ln && ln.parts.length > 2) { ln.parts.splice(p, 1); changed(true); }
-    else if (act === 'xadd' && ln && partOf(ln, pRaw)) { partOf(ln, pRaw).extra.push({ description: '', value: '' }); changed(true); }
-    else if (act === 'xdel' && ln && partOf(ln, pRaw)) { partOf(ln, pRaw).extra.splice(parseInt(t.getAttribute('data-x'), 10), 1); changed(true); }
-    else if (act === 'showdata') { showData = !showData; render(); }
-    else if (act === 'showbot') { showBot = !showBot; if (showBot) { loadBotPreview(); } render(); }
+    else if (act === 'cbtn') { toggleChars(no); }
+    else if (act === 'add' && ln.parts.length < MAX_PARTS) { ln.parts.push(newPart()); changed(true, no); }
+    else if (act === 'del' && ln.parts.length > 2) { ln.parts.splice(p, 1); changed(true, no); }
+    else if (act === 'ptoggle' && ln.parts[p]) { ln.parts[p].open = !ln.parts[p].open; loadMaster(itemByNo(no).material); changed(true, no); }
+    else if (act === 'xadd' && partOf(ln, pRaw)) { partOf(ln, pRaw).extra.push({ description: '', value: '' }); changed(true, no); }
+    else if (act === 'xdel' && partOf(ln, pRaw)) { partOf(ln, pRaw).extra.splice(parseInt(t.getAttribute('data-x'), 10), 1); changed(true, no); }
+    else if (act === 'pick' && partOf(ln, pRaw)) {
+      var code = t.getAttribute('data-code'), val = t.getAttribute('data-val');
+      var held = partOf(ln, pRaw).chars[code];
+      ln.flash = '';
+      setCharValue(no, pRaw, code, (held && String(held.value) === val) ? '' : val);   // the chosen button again = unset
+      changed(true, no);
+    }
+    else if (act === 'copyfirst' && ln.parts[p] && ln.parts[0]) {
+      ln.parts[p].chars = clone(ln.parts[0].chars);
+      ln.parts[p].extra = clone(ln.parts[0].extra);
+      changed(true, no);
+    }
+    else if (act === 'applysame') { applySame(no); }
     else if (act === 'locpick') {
       var pick = t.getAttribute('data-code');
-      var hostNo = t.getAttribute('data-no'), hostPRaw = t.getAttribute('data-p');
-      if (lines[hostNo]) {
-        if (lines[hostNo].parts[parseInt(hostPRaw, 10)]) { lines[hostNo].parts[parseInt(hostPRaw, 10)].location = pick; }
-        changed(true);
-      }
+      if (ln.parts[p]) { ln.parts[p].location = pick; }
+      changed(true, no);
     }
-  });
-
-  mount.addEventListener('input', function (e) {
+  }
+  function applySame(no) {
+    var it = itemByNo(no), ln = lines[no];
+    if (!it || !ln) return;
+    var targets = applyTargets(it);
+    targets.forEach(function (o) {
+      lines[o.item_no].cls.chars = clone(ln.cls.chars);
+      lines[o.item_no].cls.extra = clone(ln.cls.extra);
+    });
+    ln.flash = 'Copied to ' + targets.length + ' other line' + (targets.length === 1 ? '' : 's') + '.';
+    errorsShown = [];
+    quiet(function () { targets.forEach(renderLine); renderLine(it); });
+    renderFooter();
+    scheduleSave();
+    updateDataPanel();
+  }
+  function onTableInput(e) {
     var t = e.target, act = t.getAttribute && t.getAttribute('data-act');
     if (!act) return;
     var no = t.getAttribute('data-no'), ln = lines[no];
     if (!ln) return;
-    var pRaw = t.getAttribute('data-p'), p = parseInt(pRaw, 10), part = partOf(ln, pRaw);
+    var pRaw = t.getAttribute('data-p'), part = partOf(ln, pRaw);
     if (!part) return;
     if (act === 'qty') { part.qty = t.value; refreshSum(no); }
     else if (act === 'batch') { part.batch = t.value; }
     else if (act === 'loc') { part.location = t.value.trim().toUpperCase(); showLocList(t); }
-    else if (act === 'char') { setChar(no, pRaw, t); }
-    else if (act === 'xdesc') { part.extra[parseInt(t.getAttribute('data-x'), 10)].description = t.value; }
-    else if (act === 'xval') { part.extra[parseInt(t.getAttribute('data-x'), 10)].value = t.value; }
+    else if (act === 'char') { setCharFromInput(no, pRaw, t); refreshCell(no); }
+    else if (act === 'xdesc') { part.extra[parseInt(t.getAttribute('data-x'), 10)].description = t.value; refreshCell(no); }
+    else if (act === 'xval') { part.extra[parseInt(t.getAttribute('data-x'), 10)].value = t.value; refreshCell(no); }
+    else return;
     scheduleSave();
     updateDataPanel();
-  });
-  mount.addEventListener('change', function (e) {
+  }
+  function onTableChange(e) {
     var t = e.target, act = t.getAttribute && t.getAttribute('data-act');
     if (act === 'char') {
       var no = t.getAttribute('data-no');
-      if (lines[no]) { setChar(no, t.getAttribute('data-p'), t); scheduleSave(); updateDataPanel(); }
+      if (lines[no]) { setCharFromInput(no, t.getAttribute('data-p'), t); refreshCell(no); scheduleSave(); updateDataPanel(); }
     }
-    if (t.id === 'mspCheckOnly') { checkOnly = !!t.checked; }
-  });
-  mount.addEventListener('focusin', function (e) {
+  }
+  function onTableFocusIn(e) {
     var t = e.target;
     if (t.getAttribute && t.getAttribute('data-act') === 'loc') showLocList(t);
+  }
+
+  // footer: admin buttons and the Check only box
+  mount.addEventListener('click', function (e) {
+    var t = e.target.closest ? e.target.closest('[data-act]') : null;
+    if (!t || !mount.contains(t)) return;
+    var act = t.getAttribute('data-act');
+    if (act === 'showdata') { showData = !showData; renderFooter(); }
+    else if (act === 'showbot') { showBot = !showBot; if (showBot) { loadBotPreview(); } renderFooter(); }
+  });
+  mount.addEventListener('change', function (e) {
+    var t = e.target;
+    if (t.id === 'mspCheckOnly') { checkOnly = !!t.checked; }
   });
   document.addEventListener('click', function (e) {
-    if (!mount.contains(e.target) || !(e.target.closest && e.target.closest('.msp-dd'))) {
-      var open = mount.querySelectorAll('.msp-dd-list.show');
+    if (!(e.target.closest && e.target.closest('.msp-dd'))) {
+      var open = document.querySelectorAll('.msp-dd-list.show');
       for (var i = 0; i < open.length; i++) open[i].classList.remove('show');
     }
   });
 
-  function setChar(no, p, t) {
-    var part = partOf(lines[no], p), code = t.getAttribute('data-code');
+  function setCharValue(no, p, code, v) {
+    var part = partOf(lines[no], p);
     if (!part) return;
     var chars = charsOf(itemByNo(no).material);
     var def = null;
     for (var i = 0; i < chars.length; i++) if (chars[i].code === code) def = chars[i];
-    var v = String(t.value || '').trim();
+    v = String(v || '').trim();
     if (!v) { delete part.chars[code]; return; }
     var text = '';
     if (def && def.values) {
@@ -515,10 +772,7 @@
     }
     part.chars[code] = { description: def ? def.description : '', value: v, text: text };
   }
-  function charsOf(material) {
-    var m = masters[material];
-    return (m && m.state === 'ok' && m.data && m.data.chars) || [];
-  }
+  function setCharFromInput(no, p, t) { setCharValue(no, p, t.getAttribute('data-code'), t.value); }
 
   function showLocList(input) {
     var list = input.parentNode.querySelector('.msp-dd-list');
@@ -533,18 +787,20 @@
       return '<div class="msp-dd-item" data-act="locpick" data-code="' + esc(l.code) + '" data-no="' + esc(input.getAttribute('data-no')) +
         '" data-p="' + esc(input.getAttribute('data-p')) + '"><b>' + esc(l.code) + '</b>' + esc(l.description || '') + '</div>';
     }).join('') : '<div class="msp-dd-item">No matches.</div>';
+    list.classList.remove('up');
     list.classList.add('show');
+    // near the bottom of the table box: open upwards instead of being cut off
+    var tbl = tbodyEl() && tbodyEl().closest ? tbodyEl().closest('table') : null;
+    var box = tbl && tbl.parentNode;
+    if (box && list.getBoundingClientRect().bottom > box.getBoundingClientRect().bottom) list.classList.add('up');
   }
 
   function refreshSum(no) {
-    // only the totals line changes while typing a quantity: no full re-render, so the cursor stays put
-    var cards = mount.querySelectorAll('.msp-line');
-    for (var i = 0; i < items.length; i++) {
-      if (items[i].item_no === no && cards[i]) {
-        var s = cards[i].querySelector('.msp-sum');
-        if (s) s.outerHTML = sumInfo(items[i], lines[no]);
-      }
-    }
+    // only the totals chip changes while typing a quantity: no re-render, so the cursor stays put
+    var it = itemByNo(no); if (!it) return;
+    var xtr = document.querySelector('#migo105ItemsBody tr.msp-xtr[data-msp-for="' + no + '"]');
+    var s = xtr && xtr.querySelector('.msp-sum');
+    if (s) s.outerHTML = sumInfo(it, lines[no]);
   }
   function updateDataPanel() {
     var pre = $('mspData');
@@ -577,36 +833,18 @@
   }
   var botSeq = 0;
 
-  function changed(rerender) {
-    errorsShown = [];
-    if (showBot) loadBotPreview();
-    if (rerender) render();
-    scheduleSave();
-  }
-
   // ------------------------------------------- the original line table
-  function syncMainRows() {
-    var rows = document.querySelectorAll('#migo105ItemsBody tr[data-line]');
-    for (var r = 0; r < rows.length; r++) {
-      var lineNo = parseInt(rows[r].getAttribute('data-line'), 10);
-      var inp = rows[r].querySelector('.batch-input');
-      if (!inp) continue;
-      var isSplit = items.some(function (i) { return i.line === lineNo && lines[i.item_no] && lines[i.item_no].mode === 'split'; });
-      if (isSplit) {
-        if (!inp.hasAttribute('data-msp-off')) { inp.setAttribute('data-msp-off', inp.placeholder || ''); }
-        inp.disabled = true; inp.placeholder = '(see split below)';
-      } else if (inp.hasAttribute('data-msp-off')) {
-        inp.disabled = false; inp.placeholder = inp.getAttribute('data-msp-off'); inp.removeAttribute('data-msp-off');
-      }
-    }
-  }
-  function onTableEdit() { refreshNormalSummaries(); updateDataPanel(); }
+  function onTableEdit() { updateDataPanel(); }
   window.miOnDraftRestored105 = onTableEdit;     // called by migo_105_draft.js after it fills the table back in
   function watchMainTable() {
-    var tb = $('migo105ItemsBody');
+    var tb = tbodyEl();
     if (tb) {
       tb.addEventListener('input', onTableEdit);
       tb.addEventListener('change', onTableEdit);
+      tb.addEventListener('click', onTableClick);
+      tb.addEventListener('input', onTableInput);
+      tb.addEventListener('change', onTableChange);
+      tb.addEventListener('focusin', onTableFocusIn);
     }
     var topEl = $('storageLocation105');
     if (topEl) { topEl.addEventListener('input', onTableEdit); topEl.addEventListener('change', onTableEdit); }
@@ -616,7 +854,12 @@
       window._selectStorageLocation105 = function (loc) { origPick(loc); onTableEdit(); };
     }
     if (!tb || !window.MutationObserver) return;
-    new MutationObserver(function () { syncMainRows(); syncTableLocations(); refreshNormalSummaries(); }).observe(tb, { childList: true, subtree: true });
+    // the page builds the rows after loading them (and again on a retry): add our cells to whatever it builds
+    obs = new MutationObserver(function () {
+      if (needsDecoration()) { renderAll(); } else { syncMainRows(); syncTableLocations(); }
+    });
+    obs.observe(tb, { childList: true, subtree: true });
+    if (needsDecoration()) renderAll();
   }
 
   // -------------------------------------------------------- build / check
@@ -626,7 +869,8 @@
       var ln = lines[it.item_no];
       if (ln.mode !== 'split') {
         var nrow = { item_no: it.item_no, mode: 'normal', location: normalLoc(it) };
-        if (ln.cls && ln.cls.on) { var cc = collectChars(ln.cls); if (cc.length) nrow.chars = cc; }
+        var cc = collectChars(ln.cls);
+        if (cc.length) nrow.chars = cc;
         out.push(nrow);
         return;
       }
@@ -649,19 +893,13 @@
       var tag = 'Item ' + it.item_no;
       if (ln.mode !== 'split') {
         var nl = normalLoc(it);
-        if (!nl) errs.push(tag + ': choose a storage location for this line in the table above (or fill in the Storage Location at the top of the page).');
+        if (!nl) errs.push(tag + ': choose a storage location for this line in the table (or fill in the Storage Location at the top of the page).');
         else if (locations.length && !locations.some(function (l) { return String(l.code).toUpperCase() === nl.toUpperCase(); })) {
           errs.push(tag + ': ' + nl + ' is not an active storage location.');
         }
-        if (ln.cls && ln.cls.on) {
-          var cch = collectChars(ln.cls);
-          if (!cch.some(function (c) { return String(c.value || '').trim(); })) {
-            errs.push(tag + ': enter at least one characteristic value, or untick "Add classification".');
-          }
-          ln.cls.extra.forEach(function (x) {
-            if (String(x.value || '').trim() && !String(x.description || '').trim()) errs.push(tag + ': a characteristic value has no name.');
-          });
-        }
+        ln.cls.extra.forEach(function (x) {
+          if (String(x.value || '').trim() && !String(x.description || '').trim()) errs.push(tag + ': a characteristic value has no name.');
+        });
         return;
       }
       if (ln.parts.length < 2) errs.push(tag + ': a split needs at least 2 parts.');
@@ -710,18 +948,18 @@
       var topSearch = $('storageLocation105Search'); if (topSearch) topSearch.classList.remove('field-error');
       errorsShown = validateSplit();
       if (errorsShown.length) {
-        render();
-        showToast('Please fix the split batch details first.', 'warning');
+        renderFooter();
+        showToast('Please fix the details first.', 'warning');
         var box = mount.querySelector('.msp-errors');
         if (box && box.scrollIntoView) box.scrollIntoView({ block: 'center', behavior: 'smooth' });
         return;
       }
-      render();
+      renderFooter();
       var dry = !!(cfg && cfg.is_admin && checkOnly);
       showConfirm(
-        dry ? 'Check only — nothing will be posted' : 'Confirm MIGO 105 Posting (split batches)',
-        dry ? 'The bot will fill MIGO 105 in SAP with your split batches and report what SAP says, without posting.'
-            : 'You are about to post MIGO 105 (Release from Blocked Stock) to SAP, with the split batches shown. ' +
+        dry ? 'Check only — nothing will be posted' : 'Confirm MIGO 105 Posting (split / classified)',
+        dry ? 'The bot will fill MIGO 105 in SAP with your entries and report what SAP says, without posting.'
+            : 'You are about to post MIGO 105 (Release from Blocked Stock) to SAP, with the split batches and characteristics shown. ' +
               'Make sure quantities, storage locations, batches and characteristics are correct.',
         function () { doSplitSubmit(dry); }
       );
@@ -757,7 +995,7 @@
     submitAndPoll('/api/run_migo_105_split', payload, postBtn, {
       onSuccess: function () {
         statusEl.style.cssText = 'display:block;background:#ecfdf5;color:#00b894;border:1px solid #00b894;padding:12px 16px;border-radius:8px;margin:16px 0;font-weight:500;';
-        statusEl.textContent = '✓ MIGO 105 posted with split batches! Proceed to MIRO.';
+        statusEl.textContent = '✓ MIGO 105 posted! Proceed to MIRO.';
         postBtn.textContent = '✓ MIGO 105 Done';
         postBtn.style.background = '#00b894';
         postBtn.disabled = true;
@@ -777,7 +1015,7 @@
     items.forEach(function (it) {
       var ln = lines[it.item_no];
       if (ln.mode === 'split') d.lines[it.item_no] = { mode: 'split', parts: ln.parts };
-      else if (ln.cls && ln.cls.on) d.lines[it.item_no] = { mode: 'normal', cls: { chars: ln.cls.chars, extra: ln.cls.extra } };
+      else if (hasCls(ln)) d.lines[it.item_no] = { mode: 'normal', cls: { chars: ln.cls.chars, extra: ln.cls.extra } };
     });
     return d;
   }
@@ -809,7 +1047,7 @@
           var src = d.lines[no];
           if (lines[no] && src && src.mode === 'normal' && src.cls && typeof src.cls === 'object') {
             lines[no].cls = {
-              on: true,
+              open: true,
               chars: (src.cls.chars && typeof src.cls.chars === 'object' && !Array.isArray(src.cls.chars)) ? src.cls.chars : {},
               extra: Array.isArray(src.cls.extra) ? src.cls.extra : []
             };
@@ -822,13 +1060,14 @@
             return {
               qty: String(p.qty || ''), location: String(p.location || ''), batch: String(p.batch || ''),
               chars: (p.chars && typeof p.chars === 'object' && !Array.isArray(p.chars)) ? p.chars : {},
-              extra: Array.isArray(p.extra) ? p.extra : []
+              extra: Array.isArray(p.extra) ? p.extra : [],
+              open: false
             };
           });
           while (lines[no].parts.length < 2) lines[no].parts.push(newPart());
           loadMaster(itemByNo(no).material);
         });
-        if (usesPanel()) { lastSaved = JSON.stringify(snapshot()); render(); }
+        if (usesPanel()) { lastSaved = JSON.stringify(snapshot()); renderAll(); }
       }
     }).catch(function () { /* no draft */ }).then(function () { loadedDraft = true; });
   }
