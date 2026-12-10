@@ -82,7 +82,7 @@ from database.db_operations import (
     get_staged_dms_records, set_dms_status, get_history_details_by_id
 )
 from database.connection import init_pool
-from services.robot_lock import acquire_robot_lock, release_robot_lock
+from services.robot_lock import acquire_robot_lock, release_robot_lock, mark_desktop_busy, clear_desktop_busy
 from services.dms_links_import import run_dms_links_import
 from config.logger import get_logger
 
@@ -245,6 +245,7 @@ def _run_dms_upload_locked() -> None:
     )
 
     acquire_robot_lock("dms_upload.robot", wait_for_external=True)
+    _busy_marker = mark_desktop_busy("dms_upload")   # Password Reset's ITSM step waits while this exists
     try:
         result = subprocess.run(
             cmd,
@@ -269,6 +270,7 @@ def _run_dms_upload_locked() -> None:
         _restore_quarantined_files(quarantined)
         return
     finally:
+        clear_desktop_busy(_busy_marker)
         release_robot_lock()
 
     _restore_quarantined_files(quarantined)

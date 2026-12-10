@@ -329,3 +329,36 @@ def is_robot_locked() -> bool:
         return False
     _clear_stale_lock_if_needed()
     return os.path.exists(LOCK_FILE)
+
+
+# ADDED (2026-12-10): "desktop busy" markers. The shared lock file only carries the label of
+# the FIRST Material Inward script to start, so Password Reset's ITSM step cannot tell from
+# it whether a robot that really needs the desktop is among the running ones. Two do: the
+# DMS upload (native file dialog + Edge) and the ZGRN print (opens the browser to print).
+# Each writes its own small file into this folder while it runs (one file per run, so two
+# overlapping runs never remove each other's marker); the ITSM ticket step waits while any
+# fresh file is there. Markers older than 30 minutes are ignored as leftovers from a crash.
+DESKTOP_BUSY_DIR = r"C:\material_inward\desktop_busy"
+
+
+def mark_desktop_busy(label: str) -> str:
+    """Create this run's marker; returns its path ('' if it could not be written -- non-fatal)."""
+    try:
+        import uuid
+        os.makedirs(DESKTOP_BUSY_DIR, exist_ok=True)
+        path = os.path.join(DESKTOP_BUSY_DIR, f"{label}_{uuid.uuid4().hex[:8]}.flag")
+        with open(path, "w") as f:
+            f.write(f"{label}\n{time.time():.0f}")
+        return path
+    except Exception as e:
+        logger.warning(f"[RobotLock] Could not write the desktop-busy marker (non-fatal): {e}")
+        return ""
+
+
+def clear_desktop_busy(path: str) -> None:
+    """Remove a marker made by mark_desktop_busy(). Always safe to call."""
+    try:
+        if path and os.path.exists(path):
+            os.remove(path)
+    except Exception as e:
+        logger.warning(f"[RobotLock] Could not remove the desktop-busy marker (non-fatal): {e}")
