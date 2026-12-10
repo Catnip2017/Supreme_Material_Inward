@@ -460,11 +460,39 @@ class Config:
     MIGO_105_SPLIT_USERS: str = os.getenv('MIGO_105_SPLIT_USERS', '')
     # Seconds the split robot may run. Longer than the normal 105 (300) because every
     # split part adds classification time. Kept at 840 or less on purpose: the queue
-    # resets a job that has been 'running' for 15 minutes (STUCK_JOB_TIMEOUT_MINUTES).
+    # resets a job that has been 'running' for 22 minutes (STUCK_JOB_TIMEOUT_MINUTES).
     try:
         MIGO_105_SPLIT_TIMEOUT_SECONDS: int = max(300, min(840, int(os.getenv('MIGO_105_SPLIT_TIMEOUT_SECONDS', '780'))))
     except ValueError:
         MIGO_105_SPLIT_TIMEOUT_SECONDS: int = 780
+
+    # MIGO 103 run time limit. It grows with the number of PO lines being posted
+    # (each line costs roughly 8-10 s in SAP): base + per-line * lines, never below
+    # 300 s and never above the ceiling. The ceiling stays under 20 minutes on
+    # purpose -- the shared robot lock is treated as abandoned after 20 minutes, and
+    # the queue's stuck-job reset (STUCK_JOB_TIMEOUT_MINUTES) is set above it.
+    try:
+        MIGO_103_BASE_TIMEOUT_SECONDS: int = max(60, int(os.getenv('MIGO_103_BASE_TIMEOUT_SECONDS', '120')))
+    except ValueError:
+        MIGO_103_BASE_TIMEOUT_SECONDS: int = 120
+    try:
+        MIGO_103_SECONDS_PER_LINE: int = max(1, int(os.getenv('MIGO_103_SECONDS_PER_LINE', '10')))
+    except ValueError:
+        MIGO_103_SECONDS_PER_LINE: int = 10
+    try:
+        MIGO_103_MAX_TIMEOUT_SECONDS: int = max(300, min(1140, int(os.getenv('MIGO_103_MAX_TIMEOUT_SECONDS', '1140'))))
+    except ValueError:
+        MIGO_103_MAX_TIMEOUT_SECONDS: int = 1140
+
+    @classmethod
+    def migo_103_timeout_seconds(cls, line_count: int) -> int:
+        """Run time limit for one MIGO 103 posting with `line_count` PO lines."""
+        try:
+            n = max(0, int(line_count))
+        except (TypeError, ValueError):
+            n = 0
+        want = cls.MIGO_103_BASE_TIMEOUT_SECONDS + cls.MIGO_103_SECONDS_PER_LINE * n
+        return max(300, min(cls.MIGO_103_MAX_TIMEOUT_SECONDS, want))
 
     @classmethod
     def is_migo_105_split_allowed(cls, username: str, is_superadmin: bool = False) -> bool:

@@ -20,7 +20,7 @@ from dotenv import dotenv_values
  
 from config.config import config
 from config.logger import get_logger
-from services.robot_lock import acquire_robot_lock, release_robot_lock
+from services.robot_lock import acquire_robot_lock, release_robot_lock, mark_desktop_busy, clear_desktop_busy
  
 logger = get_logger(__name__)
 
@@ -841,8 +841,12 @@ def execute_migo_103_sap(data: dict) -> dict:
         "ITEMS_JSON_B64": items_json_b64,
     }
  
+    # Time limit follows the number of lines (see config.migo_103_timeout_seconds):
+    # a fixed 300 s cut off long entries part-way through posting.
+    _timeout_103 = config.migo_103_timeout_seconds(len(items_data))
+    logger.info(f"MIGO 103: {len(items_data)} line(s), run time limit {_timeout_103}s")
     result = _run_rf_script(
-        "migo_103.robot", variables, timeout_seconds=300,
+        "migo_103.robot", variables, timeout_seconds=_timeout_103,
         extra_env=_sap_credential_env(data), history_id=data.get("history_id")
     )
     if not result["success"]:
@@ -2172,7 +2176,13 @@ def execute_zgrn_print_sap(data: dict) -> dict:
     #
     # Deliberately no extra_env= -- always spl_rpa, see module comment above.
     run_started_at = time.time()
-    result = _run_rf_script("zgrn.robot", variables, timeout_seconds=180, history_id=history_id)
+    # The ZGRN print opens the browser, so Password Reset's ITSM ticket step holds back
+    # while it runs (see robot_lock.mark_desktop_busy).
+    _busy_marker = mark_desktop_busy("zgrn_print")
+    try:
+        result = _run_rf_script("zgrn.robot", variables, timeout_seconds=180, history_id=history_id)
+    finally:
+        clear_desktop_busy(_busy_marker)
 
     output = result.get("output") or ""
     # New script's vocabulary: SUCCESS / SUCCESS_OVERWRITTEN / NO_FILE_CREATED

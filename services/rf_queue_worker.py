@@ -103,7 +103,9 @@ def _read_poll_interval() -> float:
 
 
 POLL_INTERVAL_SECONDS = _read_poll_interval()
-STUCK_JOB_TIMEOUT_MINUTES = 15
+# Must stay above the longest robot run: MIGO 103 can now run up to 19 minutes
+# (config.MIGO_103_MAX_TIMEOUT_SECONDS), so a legitimately running job is never reset.
+STUCK_JOB_TIMEOUT_MINUTES = 22
 
 
 def _notify_submitter(history_id, payload, title, message, notification_type, fallback_role=None):
